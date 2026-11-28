@@ -1,0 +1,14 @@
+{
+  "runtime_repo": "C:/path/to/Irodori-TTS",
+  "base_checkpoint": "C:/path/to/Irodori-TTS-v4.1-Small/model.safetensors",
+  "adapter": "C:/path/to/compatible-small-lora",
+  "codec": "C:/path/to/Semantic-DACVAE-Japanese-32dim/weights.pth",
+  "reference_audio": "C:/path/to/reference.wav",
+  "text": "こんにちは。これは音声合成のテストです。",
+  "spoken_text": "こんにちは。これは音声合成のテストです。",
+  "hf_home": "C:/path/to/huggingface-cache",
+  "dll_directories": [
+    "C:/path/to/ffmpeg/bin",
+    "C:/path/to/Irodori-TTS/.venv/Lib/site-packages/torch/lib"
+  ]
+}
