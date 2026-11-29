@@ -104,4 +104,15 @@ class ActivityRecreationTest {
             checkAlignment()
         }
     }
+
+    @Test fun chatBackupControlsRemainReachableAfterSettingsRecreation() {
+        ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
+            compose.onNodeWithContentDescription("设置").performClick()
+            compose.onNodeWithText("导出聊天备份").performScrollTo().assertIsEnabled()
+            compose.onNodeWithText("导入聊天备份").performScrollTo().assertIsEnabled()
+            scenario.recreate()
+            compose.onNodeWithText("导出聊天备份").performScrollTo().assertIsEnabled()
+            compose.onNodeWithText("导入聊天备份").performScrollTo().assertIsEnabled()
+        }
+    }
 }

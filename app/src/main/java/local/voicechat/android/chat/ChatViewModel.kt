@@ -24,7 +24,8 @@ data class ChatState(val name: String = "角色", val stage: String = "", val me
     val draft: String = "", val busy: Boolean = false, val voiceBusy: Boolean = false, val status: String = "",
     val model: String = "未设置API", val models: List<String> = emptyList(), val loadingModels: Boolean = false,
     val autoSpeak: Boolean = true, val steps: Int = 40, val catalogProvider: ApiProvider? = null,
-    val backgroundRevision: Long = 0)
+    val backgroundRevision: Long = 0, val dataRevision: Long = 0,
+    val backupPreview: String? = null, val hasRestorePoint: Boolean = false, val notesText: String = "")
 
 class ChatViewModel @JvmOverloads constructor(
     application: Application,
@@ -40,10 +41,13 @@ class ChatViewModel @JvmOverloads constructor(
     private val mutable = MutableStateFlow(ChatState(name = profile.name, stage = profile.stage,
         messages = database.messages(profile.id), draft = preferences.getString("draft", "").orEmpty(),
         model = runCatching { settings.load().model }.getOrDefault("").ifBlank { "未设置API" },
-        autoSpeak = preferences.getBoolean("auto-speak", true), steps = preferences.getInt("steps", 40).let { if (it == 8) 8 else 40 }))
+        autoSpeak = preferences.getBoolean("auto-speak", true), steps = preferences.getInt("steps", 40).let { if (it == 8) 8 else 40 },
+        hasRestorePoint = ChatBackup.restorePoint(context).isFile, notesText = database.memory(profile.id).getString("notes")))
     val state = mutable.asStateFlow()
     private var network: Job? = null
     private var disposed = false
+    private var maintenance: Job? = null
+    private var pendingBackup: ChatBackup.Document? = null
     init {
         viewModelScope.launch { conversations.revision.collect { refresh() } }
         viewModelScope.launch {
@@ -92,7 +96,7 @@ class ChatViewModel @JvmOverloads constructor(
             } catch (e: Exception) { mutable.update { it.copy(status = e.message ?: "角色导入失败") } }
         }
     }
-    fun notes() = database.memory(profile.id).getString("notes")
+    fun notes() = state.value.notesText
     fun importBackground(uri: Uri) { viewModelScope.launch {
         try {
             withContext(Dispatchers.IO) { SceneBackground.import(context, uri) }
@@ -103,9 +107,62 @@ class ChatViewModel @JvmOverloads constructor(
         SceneBackground.file(context).delete()
         mutable.update { it.copy(backgroundRevision = System.currentTimeMillis()) }
     }
-    fun saveNotes(text: String) { database.saveNotes(profile.id, text); mutable.update { it.copy(status = "本地备注已保存") } }
-    fun resetMemory() { database.resetMemory(profile.id); mutable.update { it.copy(status = "自动记忆已清除；聊天记录保留，旧对话不再自动带入") } }
-    private fun refresh() { if (!disposed) mutable.update { it.copy(messages = database.messages(profile.id)) } }
+    fun exportBackup(uri: Uri, previous: Boolean = false) = maintain("正在导出聊天备份…") {
+        val temporary = File.createTempFile("chat-backup-", ".zip", context.cacheDir)
+        try {
+            if (previous) ChatBackup.restorePoint(context).copyTo(temporary, overwrite = true)
+            else temporary.outputStream().use { ChatBackup.write(ChatBackup.snapshot(context, profile), it) }
+            context.contentResolver.openOutputStream(uri, "wt")!!.use { output -> temporary.inputStream().use { it.copyTo(output) } }
+            "聊天备份已导出（不含API配置、声音、背景和语音文件）"
+        } finally { temporary.delete() }
+    }
+    fun prepareRestore(uri: Uri) = maintain("正在检查聊天备份…") {
+        val document = context.contentResolver.openInputStream(uri)!!.use(ChatBackup::read)
+        ChatBackup.matches(document, profile)
+        pendingBackup = document
+        val date = java.time.Instant.ofEpochMilli(document.created).atZone(java.time.ZoneId.systemDefault())
+            .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
+        mutable.update { it.copy(backupPreview = "$date · ${document.count}条消息") }
+        "备份检查通过，请确认是否恢复"
+    }
+    fun cancelRestore() { pendingBackup = null; mutable.update { it.copy(backupPreview = null) } }
+    fun restoreBackup() = maintain("正在恢复聊天与记忆…") {
+        val document = requireNotNull(pendingBackup) { "请重新选择聊天备份" }
+        require(speechTasks.store.unfinished().isEmpty()) { "请先完成或停止语音生成" }
+        conversations.exclusive {
+            speechTasks.withIdleWorker {
+                require(speechTasks.store.unfinished().isEmpty()) { "请先完成或停止语音生成" }
+                ChatBackup.restore(context, profile, document)
+            }
+        }
+        pendingBackup = null
+        preferences.edit().putString("draft", "").commit()
+        mutable.update { it.copy(backupPreview = null, hasRestorePoint = true, draft = "", dataRevision = it.dataRevision + 1) }
+        "聊天与记忆已恢复；旧录音仍在语音文件页，可导出恢复前备份"
+    }
+    private fun maintain(message: String, action: suspend () -> String) {
+        if (state.value.busy) return
+        mutable.update { it.copy(busy = true, status = message) }
+        maintenance = viewModelScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) { action() }
+                refresh(); mutable.update { it.copy(status = result) }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) { mutable.update { it.copy(status = error.message ?: "备份操作失败") } }
+            finally {
+                maintenance = null
+                mutable.update { it.copy(busy = false, hasRestorePoint = ChatBackup.restorePoint(context).isFile) }
+                refresh()
+            }
+        }
+    }
+    fun saveNotes(text: String) { if (state.value.busy) return; database.saveNotes(profile.id, text); mutable.update { it.copy(status = "本地备注已保存", notesText = text.take(2000)) } }
+    fun resetMemory() { if (state.value.busy) return; database.resetMemory(profile.id); mutable.update { it.copy(status = "自动记忆已清除；聊天记录保留，旧对话不再自动带入") } }
+    private fun refresh() {
+        if (!disposed && !(state.value.busy && maintenance != null)) mutable.update {
+            it.copy(messages = database.messages(profile.id), notesText = database.memory(profile.id).getString("notes"))
+        }
+    }
     fun send() { requestTurn(null) }
     fun retry(id: Long) { requestTurn(id) }
     private fun requestTurn(retryId: Long?) {
@@ -129,6 +186,7 @@ class ChatViewModel @JvmOverloads constructor(
         }
     }
     fun speak(id: Long) {
+        if (maintenance != null) return
         val row = state.value.messages.firstOrNull { it.id == id && it.role == "assistant" } ?: return
         val cached = row.audio?.let { File(context.filesDir, it) }
         if (cached?.isFile == true) {
@@ -152,6 +210,7 @@ class ChatViewModel @JvmOverloads constructor(
     override fun onCleared() {
         // Leaving a screen must not cancel a foreground-service-owned speech job.
         disposed = true
+        maintenance?.cancel()
         network?.cancel()
         database.close()
         super.onCleared()

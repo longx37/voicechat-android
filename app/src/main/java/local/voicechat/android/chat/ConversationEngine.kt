@@ -21,6 +21,10 @@ class ConversationEngine(context: Context,
         try { store.recoverInterruptedTurns() } finally { store.close() }
     }
     data class Result(val messageId: Long, val model: String)
+    suspend fun <T> exclusive(action: suspend () -> T): T = withContext(dispatcher) {
+        check(mutex.tryLock()) { "请等待当前回复结束或停止后再恢复" }
+        try { action() } finally { mutex.unlock(); changes.update { it + 1 } }
+    }
     suspend fun send(character: CharacterPack, config: ApiConfig, text: String, retryId: Long? = null,
         submitted: suspend () -> Unit = {}): Result = withContext(dispatcher) {
         check(mutex.tryLock()) { "已有回复正在生成，请等待或停止后再发送" }

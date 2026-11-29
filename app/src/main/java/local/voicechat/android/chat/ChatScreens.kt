@@ -161,12 +161,23 @@ fun ChatSettingsScreen(model: ChatViewModel, onBack: () -> Unit, onVoice: () -> 
     var config by remember { mutableStateOf(model.config()) }
     var modelsMenu by remember { mutableStateOf(false) }
     var notes by remember { mutableStateOf(model.notes()) }
+    LaunchedEffect(state.dataRevision, state.notesText) { notes = model.notes() }
     var reset by remember { mutableStateOf(false) }
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(model::importCharacter) }
     val backgroundPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(model::importBackground) }
+    val backupExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri -> uri?.let { model.exportBackup(it) } }
+    val previousExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri -> uri?.let { model.exportBackup(it, previous = true) } }
+    val backupImporter = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(model::prepareRestore) }
+    BackHandler(state.busy) { }
+    state.backupPreview?.let { preview ->
+        AlertDialog(onDismissRequest = { if (!state.busy) model.cancelRestore() }, title = { Text("恢复当前角色的聊天？") },
+            text = { Text("$preview\n将替换当前角色的聊天、自动记忆和备注，其他角色不变。旧录音会保留在语音文件页；恢复前会自动保存一份备份。") },
+            confirmButton = { TextButton(enabled = !state.busy && !state.voiceBusy, onClick = model::restoreBackup) { Text("确认恢复") } },
+            dismissButton = { TextButton(enabled = !state.busy, onClick = model::cancelRestore) { Text("取消") } })
+    }
     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(20.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Text("‹ 返回") }
+            TextButton(enabled = !state.busy, onClick = onBack) { Text("‹ 返回") }
             Text("设置", style = MaterialTheme.typography.headlineSmall)
         }
         Text("聊天API", style = MaterialTheme.typography.titleMedium)
@@ -196,12 +207,18 @@ fun ChatSettingsScreen(model: ChatViewModel, onBack: () -> Unit, onVoice: () -> 
         Text("${state.name} · ${state.stage}")
         OutlinedButton(enabled = !state.voiceBusy && !state.busy, onClick = { importer.launch(arrayOf("application/zip", "application/octet-stream")) }) { Text("导入角色设定包") }
         OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("本地备注") }, modifier = Modifier.fillMaxWidth(), maxLines = 5)
-        TextButton(onClick = { model.saveNotes(notes) }) { Text("保存备注") }
-        OutlinedButton(onClick = { reset = !reset }) { Text("清除自动记忆") }
+        TextButton(enabled = !state.busy, onClick = { model.saveNotes(notes) }) { Text("保存备注") }
+        OutlinedButton(enabled = !state.busy, onClick = { reset = !reset }) { Text("清除自动记忆") }
         if (reset) {
             Text("聊天记录会保留，旧轮次不再自动用于后续回复。")
-            TextButton(onClick = { model.resetMemory(); reset = false }) { Text("确认清除自动记忆") }
+            TextButton(enabled = !state.busy, onClick = { model.resetMemory(); reset = false }) { Text("确认清除自动记忆") }
         }
+        HorizontalDivider()
+        Text("聊天备份", style = MaterialTheme.typography.titleMedium)
+        Text("包含当前角色的聊天、自动记忆和备注。恢复需要相同角色与阶段；不包含角色包、API配置、声音模型、背景和语音文件。")
+        OutlinedButton(enabled = !state.busy, onClick = { backupExporter.launch("voicechat-chat-backup.zip") }) { Text("导出聊天备份") }
+        OutlinedButton(enabled = !state.busy && !state.voiceBusy, onClick = { backupImporter.launch(arrayOf("application/zip", "application/octet-stream")) }) { Text("导入聊天备份") }
+        if (state.hasRestorePoint) TextButton(enabled = !state.busy, onClick = { previousExporter.launch("voicechat-before-restore.zip") }) { Text("导出恢复前备份") }
         HorizontalDivider()
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("回复后自动朗读", modifier = Modifier.weight(1f))
@@ -212,8 +229,8 @@ fun ChatSettingsScreen(model: ChatViewModel, onBack: () -> Unit, onVoice: () -> 
                 onClick = { model.options(state.autoSpeak, steps) }, label = { Text(if (steps == 8) "快速8步" else "标准40步") })
         }
         Text("采样步数影响合成速度和音质。标准为40步，快速8步可缩短等待，音质可能降低。")
-        OutlinedButton(onClick = onFiles) { Text("语音文件 · 播放与删除") }
-        OutlinedButton(onClick = onVoice) { Text("语音测试与模型导入") }
+        OutlinedButton(enabled = !state.busy, onClick = onFiles) { Text("语音文件 · 播放与删除") }
+        OutlinedButton(enabled = !state.busy, onClick = onVoice) { Text("语音测试与模型导入") }
         OutlinedButton(onClick = onFullscreen) { Text(if (fullscreen) "退出全屏" else "进入全屏") }
         OutlinedButton(onClick = { backgroundPicker.launch(arrayOf("image/*")) }) { Text("选择背景图片") }
         TextButton(onClick = model::clearBackground) { Text("恢复默认背景") }
