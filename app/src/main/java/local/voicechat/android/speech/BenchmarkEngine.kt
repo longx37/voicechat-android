@@ -11,105 +11,31 @@ import android.os.SystemClock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
-import java.io.DataOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
-import java.security.MessageDigest
-import java.util.zip.ZipEntry
-import java.util.zip.ZipInputStream
-import java.util.zip.ZipOutputStream
 import kotlin.coroutines.coroutineContext
 import kotlin.math.max
-import kotlin.math.roundToLong
 
 object BenchmarkEngine {
     fun pack(context: Context) = File(context.filesDir, "benchmark")
     fun ready(context: Context) = File(pack(context), "manifest.json").isFile && File(pack(context), "verified.ok").isFile
 
-    fun lastResult(context: Context): File? = runCatching {
-        val directory = File(context.filesDir, "results")
-        val wave = File(directory, "voice.wav").takeIf { it.isFile }
-            ?: directory.listFiles()?.filter { it.extension.equals("wav", ignoreCase = true) }
-                ?.maxByOrNull { it.lastModified() }
-            ?: error("没有已保存的语音")
-        val report = JSONObject(File(directory, "report.json").readText())
-        val samples = (report.getDouble("audio_seconds") * 48000).roundToLong()
-        require(samples > 0 && wave.length() == 44 + samples * 2)
-        val header = ByteArray(12)
-        wave.inputStream().use { require(it.read(header) == header.size) }
-        require(String(header, 0, 4, Charsets.US_ASCII) == "RIFF")
-        require(String(header, 8, 4, Charsets.US_ASCII) == "WAVE")
-        wave
-    }.getOrNull()
+    fun lastResult(context: Context): File? = VoiceResults.last(context)
 
-    suspend fun importPack(context: Context, uri: Uri) = withContext(Dispatchers.IO) {
-        val target = pack(context).apply { mkdirs() }
-        File(target, "verified.ok").delete()
-        // A failed import must never leave an apparently ready pack.
-        File(target, "manifest.json").delete()
-        val root = target.canonicalPath + File.separator
-        var total = 0L
-        context.contentResolver.openInputStream(uri)!!.use { input ->
-            ZipInputStream(input).use { zip ->
-                while (true) {
-                    val entry = zip.nextEntry ?: break
-                    coroutineContext.ensureActive()
-                    val file = File(target, entry.name)
-                    require(file.canonicalPath.startsWith(root)) { "测试包路径无效" }
-                    if (!entry.isDirectory) {
-                        file.parentFile!!.mkdirs()
-                        file.outputStream().use { out ->
-                            val buffer = ByteArray(1024 * 1024)
-                            while (true) {
-                                val count = zip.read(buffer)
-                                if (count < 0) break
-                                coroutineContext.ensureActive()
-                                total += count
-                                require(total <= 6L * 1024 * 1024 * 1024) { "测试包过大" }
-                                out.write(buffer, 0, count)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        val manifestFile = File(target, "manifest.json")
-        try {
-            val manifest = JSONObject(manifestFile.readText())
-            require(manifest.getString("kind") == "fixed_sentence_benchmark") { "不是语音测试包" }
-            val files = manifest.getJSONObject("files")
-            for (name in files.keys()) {
-                coroutineContext.ensureActive()
-                val file = File(target, name)
-                require(file.canonicalPath.startsWith(root))
-                val spec = files.getJSONObject(name)
-                require(file.length() == spec.getLong("bytes")) { "文件长度不符：$name" }
-                val hash = MessageDigest.getInstance("SHA-256")
-                file.inputStream().use { input ->
-                    val buffer = ByteArray(1024 * 1024)
-                    while (true) {
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        coroutineContext.ensureActive()
-                        hash.update(buffer, 0, count)
-                    }
-                }
-                require(hash.digest().joinToString("") { "%02x".format(it) } == spec.getString("sha256")) {
-                    "文件校验失败：$name"
-                }
-            }
-            require(files.has("denoiser.onnx") && files.has("decoder.onnx") && files.has("noise.bin"))
-            File(target, "verified.ok").writeText("SHA-256 verified")
-        } catch (error: Throwable) {
-            manifestFile.delete()
-            throw error
-        }
+    suspend fun importPack(context: Context, uri: Uri) = ModelPacks.import(context, uri)
+
+    suspend fun generate(context: Context, steps: Int, progress: (String) -> Unit): File {
+        val speech = synthesize(context, steps, progress, null)
+        return VoiceResults.save(context, speech.samples, speech.sampleRate, speech.report)
     }
 
-    suspend fun generate(context: Context, steps: Int, progress: (String) -> Unit): File = withContext(Dispatchers.Default) {
+    suspend fun synthesize(context: Context, steps: Int, progress: (String) -> Unit,
+        checkpoint: GenerationCheckpoint?): VoiceEngine.Speech = withContext(Dispatchers.Default) {
+        SpeechExecution.mutex.withLock {
         require(steps in listOf(8, 40))
         require(ready(context)) { "请先完整导入并校验测试包" }
         val directory = pack(context)
@@ -117,13 +43,20 @@ object BenchmarkEngine {
         require(spec.getString("schedule") == "descending_0.999_to_0")
         val shape = spec.getJSONArray("shape").let { a -> LongArray(a.length()) { a.getLong(it) } }
         require(shape.size == 3 && shape[0] == 1L)
+        checkpoint?.open(spec.getString("text"), steps,
+            GenerationCheckpoint.hash(File(directory, "manifest.json").readText()), listOf(spec.getString("text")))
+        if (checkpoint != null && checkpoint.pending().isEmpty()) return@withLock checkpoint.completed().first()
+        val restored = checkpoint?.loadStep(spec.getString("text"), shape, steps)
+        val firstStep = restored?.nextStep ?: 0
         val count = shape.fold(1L) { n, v -> n * v }.toInt()
         require(count in 1..1_000_000)
         val bytes = File(directory, "noise.bin").readBytes()
         require(bytes.size == count * 4)
         val x = FloatArray(count)
         val scales = spec.getJSONArray("cfg_scales").let { a -> FloatArray(a.length()) { a.getDouble(it).toFloat() } }
-        ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(x)
+        if (restored == null) ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(x)
+        else restored.latent.copyInto(x)
+        checkpoint?.saveStep(spec.getString("text"), shape, steps, firstStep, 42, x)
         var observedPss = Debug.getPss()
         val env = OrtEnvironment.getEnvironment()
         val started = SystemClock.elapsedRealtime()
@@ -138,7 +71,7 @@ object BenchmarkEngine {
                 loadMs = SystemClock.elapsedRealtime() - started
                 observedPss = max(observedPss, Debug.getPss())
                 val runStart = SystemClock.elapsedRealtime()
-                for (step in 0 until steps) {
+                for (step in firstStep until steps) {
                     coroutineContext.ensureActive()
                     progress("正在生成：${step + 1}/$steps")
                     val t = EulerSampler.time(step, steps)
@@ -156,6 +89,7 @@ object BenchmarkEngine {
                             }
                         }
                     }
+                    checkpoint?.saveStep(spec.getString("text"), shape, steps, step + 1, 42, x)
                     observedPss = max(observedPss, Debug.getPss())
                 }
                 diffusionMs = SystemClock.elapsedRealtime() - runStart
@@ -176,9 +110,6 @@ object BenchmarkEngine {
             decodeMs = SystemClock.elapsedRealtime() - decodeStart
         }
         require(audio.isNotEmpty() && audio.all { it.isFinite() }) { "生成结果包含无效音频" }
-        val results = File(context.filesDir, "results").apply { mkdirs() }
-        val wave = File(results, "voice.wav")
-        writeWave(wave, audio, spec.getInt("sample_rate"))
         val report = JSONObject().apply {
             put("device", "${Build.MANUFACTURER} ${Build.MODEL}")
             put("android", Build.VERSION.RELEASE)
@@ -186,40 +117,20 @@ object BenchmarkEngine {
             put("text", spec.getString("text"))
             put("scope", spec.getString("scope"))
             put("adapter_sha256", spec.getString("adapter_sha256"))
-            put("steps", steps); put("threads", 4)
+            put("steps", steps); put("threads", 4); put("resumed_from_step", firstStep)
             put("load_ms", loadMs); put("diffusion_ms", diffusionMs); put("decoder_load_and_run_ms", decodeMs)
             put("audio_seconds", audio.size.toDouble() / spec.getInt("sample_rate"))
             put("observed_peak_pss_mb", observedPss / 1024.0)
             put("total_ms", SystemClock.elapsedRealtime() - started)
             put("listening_quality_verified", false)
         }
-        File(results, "report.json").writeText(report.toString(2))
+        coroutineContext.ensureActive()
+        val speech = VoiceEngine.Speech(audio, spec.getInt("sample_rate"), report)
+        checkpoint?.complete(speech, emptyList())
         progress("生成完成：${(diffusionMs + decodeMs) / 1000.0}秒；观测最高内存 ${observedPss / 1024} MB")
-        wave
-    }
-
-    fun shareArchive(context: Context): File {
-        val root = File(context.filesDir, "results")
-        val wave = requireNotNull(lastResult(context)) { "没有完整的语音结果可导出" }
-        val output = File(root, "voice-test-result.zip")
-        ZipOutputStream(output.outputStream()).use { zip ->
-            for ((name, file) in listOf("report.json" to File(root, "report.json"), "voice.wav" to wave)) {
-                zip.putNextEntry(ZipEntry(name))
-                file.inputStream().use { it.copyTo(zip) }
-                zip.closeEntry()
-            }
-        }
-        return output
-    }
-
-    private fun writeWave(file: File, audio: FloatArray, rate: Int) {
-        DataOutputStream(file.outputStream()).use { out ->
-            fun intLE(value: Int) { out.writeInt(Integer.reverseBytes(value)) }
-            fun shortLE(value: Int) { out.writeShort(java.lang.Short.reverseBytes(value.toShort()).toInt()) }
-            out.writeBytes("RIFF"); intLE(36 + audio.size * 2); out.writeBytes("WAVEfmt ")
-            intLE(16); shortLE(1); shortLE(1); intLE(rate); intLE(rate * 2); shortLE(2); shortLE(16)
-            out.writeBytes("data"); intLE(audio.size * 2)
-            for (value in audio) shortLE((value.coerceIn(-1f, 1f) * 32767).toInt())
+        speech
         }
     }
+
+    fun shareArchive(context: Context): File = VoiceResults.archive(context)
 }

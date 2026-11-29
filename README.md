@@ -1,32 +1,41 @@
-# VoiceChat Android · 语音验证原型
+# VoiceChat Android
 
-使用 Kotlin、Jetpack Compose 和 ONNX Runtime，在 Android 手机上验证本地语音模型的生成速度、内存占用和听感。
+Kotlin、Jetpack Compose 与 ONNX Runtime 实现的安卓聊天和本地语音原型。当前开发版为0.4.0-preview，尚未完成跨设备兼容性验证。
 
-当前上传为开发快照：固定句语音验证曾通过构建、4项采样测试及电脑端完整音频数值对比；0.1.1的旋转修复仍在验证，尚未发布为完成版。任务与界面状态已移到 ViewModel，但最近10项回归仍有1项结果恢复界面检查未通过。系统结束进程时，尚未完成的任务会中止。
+## 当前功能
 
-## 功能与限制
+- 游戏式聊天界面：中间留白，底部双语台词和输入框，右侧图标操作。历史记录在同一界面展开，每条回复旁可播放或生成语音。
+- API Key接入千问、DeepSeek、OpenAI及兼容接口；支持读取模型列表、手动填写模型ID，以及已适配模型的推理选项。业务空间地址可自行填写。
+- 本地角色包导入、阶段限制、姓名读音副本、剧情检索、SQLite聊天记录和带原话来源的记忆。切换API模型保留本地上下文。真实时间与长间隔分段用于避免延续过期的临时活动。
+- 本机文字编码、时长预测、扩散与解码，支持日文文字输入和长文自动分段。当前单段模型范围扩展至约30秒；保留旧固定句对照测试。
+- 原精度模型保持加载以减少连续生成的等待；内存压力或应用进入后台时会申请释放。支持取消生成、全屏和退出。
+- 本地语音由前台服务执行，界面重建和普通切换后台不会重新提交同一句。每个采样步骤和已完成分段保存断点；进程中断后重新打开应用会继续原任务。模型加载、文字编码及未完成的单个计算步骤仍需重做。
+- 设置中的“语音文件”页面可查看时长、大小和对应文字，播放、删除生成文件，以及继续或清理未完成任务。删除语音保留聊天文字，模型包和参考音不在此页面管理。
 
-手机实际执行扩散采样与音频解码，可以播放生成结果，导出 WAV 和测试报告。测试文字、参考音及条件 KV 在电脑上预先计算，测试句由本地导出的测试包指定。
+手机目前使用API Key；桌面版的ChatGPT订阅登录尚未迁移。设置API并不等于能够使用ChatGPT Plus订阅额度。
 
-这仍是固定句验证，尚未支持自由输入文本，也不包含手机端文字编码耗时。当前使用 FP32、CPU 推理，尚未量化或使用 GPU/NPU。聊天 API、角色配置、剧情检索及记忆功能尚未迁移到手机端。
+## 安装与使用
 
-## 手机使用
+要求Android 8.0以上、ARM64。当前语音模型对内存和存储要求较高，实际速度取决于设备。
 
-1. 自行构建并安装 `app/build/outputs/apk/debug/app-debug.apk`。
-2. 按下方步骤用自己的兼容模型导出 `dist/voice-benchmark.zip`，将测试包放入手机。
-3. 打开“VoiceChat语音验证”，选择“导入语音测试包”，等待解压与 SHA-256 校验。
-4. 先用“快速8步”试跑，再用“标准40步”比较声音。8步可能降低音质。
-5. 完成后播放结果，或通过“导出语音和测试报告”保存到自己选择的位置。
+1. 构建并安装APK；主界面右侧齿轮进入设置。
+2. 填写服务地址、API Key和模型ID，保存。可读取服务的模型列表，也可手动填写。
+3. 可导入自己制作的角色设定ZIP；未导入时使用通用聊天设定。
+4. 在“语音测试与模型导入”中导入自己导出的语音ZIP。导入完成后可在测试页输入日文，或在聊天中自动朗读回复。
+5. 标准40步用于音质比较，快速8步仅供试跑。长文会分段生成，完成后合成连续音频；当前尚未实现边生成边播放。
+6. 允许语音生成通知后可在通知栏查看后台进度、停止任务。普通返回桌面可以继续生成；系统强行结束进程、手动强行停止或部分厂商的后台清理仍可能中断，重新打开后恢复保存的进度。Android 15以上的媒体处理前台服务还受系统运行时长配额约束。
 
-要求 Android 8.0 以上、ARM64 设备。是否能顺利生成还取决于设备内存和模型大小，目前未完成跨设备兼容性验证。FP32 测试包可达约1.6GB，导入时会同时占用 ZIP 与解压文件的空间，建议至少预留5GB存储空间。
+API设置使用Android Keystore加密保存在本机。角色资料会随正常聊天请求发送给所选API服务。模型推理在本机完成。
 
-运行时结果保存在应用私有目录，卸载应用会删除这些数据。需要保留时请先导出。旋转修复尚未验收，旧版 APK 可能在旋转后失去界面上的结果入口。应用没有网络权限；手机验证版尚未实现桌面流程的 SilentCipher 水印。
+应用内的聊天、生成语音、模型和设置存放在应用私有区域，卸载会删除。覆盖安装可保留数据；需要保留语音测试结果时，请先使用测试页的导出功能。新版语音存放于`files/audio-library/`，任务断点存放于`files/speech-work/`；文件管理页面也包含旧版聊天语音和固定句测试结果。
 
-## 构建
+目前默认CPU推理。测试辅助程序可用实际扩散图比较CPU与NNAPI，记录数值误差和各执行提供程序的算子事件；NNAPI接管部分算子并不代表整张图使用GPU，也不保证更快。尚未提供正式GPU开关。参见[ONNX Runtime NNAPI说明](https://onnxruntime.ai/docs/execution-providers/NNAPI-ExecutionProvider.html)、[QNN说明](https://onnxruntime.ai/docs/execution-providers/QNN-ExecutionProvider.html)和[Android媒体处理前台服务限制](https://developer.android.com/develop/background-work/services/fgs/service-types#media-processing)。
 
-工程使用 AGP 8.7.3、Gradle 8.10、Kotlin 2.0.21、Compose、ONNX Runtime Android 1.22.0；compile/target SDK 35，min SDK 26，ABI 为 arm64-v8a。
+源码仓库不包含个人角色、姓名、剧本、模型权重、参考音、API密钥、聊天记录、设备报告或安装包。私人配置、产物及交接文档已忽略。
 
-可用 Android Studio 打开工程并配置 JDK 与 Android SDK，也可在 Windows 设置 `JAVA_HOME` 后运行：
+## 构建与检查
+
+AGP8.7.3、Gradle8.10、Kotlin2.0.21、Compose；compile/target SDK35，min SDK26，仅arm64-v8a。使用JDK17以上与Android SDK35。
 
 ```powershell
 python tools/bootstrap_sdk.py
@@ -34,34 +43,40 @@ python tools/bootstrap_sdk.py
 .\gradlew.bat :app:testDebugUnitTest :app:lintDebug
 ```
 
-`bootstrap_sdk.py` 准备工程内的 SDK；`build.ps1` 使用本机 JDK 或 PATH 中的 Java，并生成不入库的 `local.properties`。直接使用 Android Studio 时可按其标准流程设置 SDK。
+也可用Android Studio打开工程，按标准流程配置SDK。`local.properties`不入库。
 
-`BenchmarkEngine.kt` 负责导入、推理、音频及报告；`EulerSampler.kt` 维护降序采样与独立 CFG 更新；`BenchmarkViewModel.kt` 持有任务、状态和播放资源。
+## 导出自己的语音包
 
-## 使用自己的模型导出测试包
+当前工具针对原版Irodori-TTS v4.1 Small RF与匹配的LoRA，不能直接用于MF或不兼容底模。原始权重只读，LoRA只在导出进程内合并。参考声音条件在电脑上预计算；手机接收新文本并执行文字编码、时长预测、扩散和解码。手机流程未实现SilentCipher水印。
 
-当前导出流程针对原版 Irodori-TTS v4.1 Small 与匹配的 LoRA。适配器必须与底模结构一致，不能直接套到 MF 或其他不兼容底模。导出时只在进程内合并，不覆盖原始权重。源码仓库不包含模型、适配器、参考音或游戏素材，使用者需自行准备有权使用的资源。
-
-1. 准备可运行兼容 Small 模型的 Irodori-TTS Python 环境及 CUDA 设备。
-2. 复制 `tools/export-config.example.json` 到 `tools/local/export-config.json`，填写自己的运行库、底模、适配器、编解码器、参考音及测试文字。`tools/local/` 已忽略，不上传个人设置。
-3. 在独立目录安装导出依赖，再用自己的 TTS 环境 Python 执行工具。下面的 `python` 应替换为该环境的解释器。
+准备可运行该模型的Irodori-TTS Python/CUDA环境，将`tools/export-config.example.json`复制为`tools/local/export-config.json`，填写自己的路径、参考音和测试文字。安装导出依赖到独立目录，不改动训练环境。下面的python应使用该TTS环境的解释器。
 
 ```powershell
-New-Item -ItemType Directory -Force tools/local
-Copy-Item tools/export-config.example.json tools/local/export-config.json
-# 编辑本地配置后执行：
 python -m pip install --target tools/python-deps --no-deps -r tools/requirements-export.txt
-python tools/export_benchmark.py --config tools/local/export-config.json
-python tools/verify_benchmark.py --render
+python tools/export_benchmark.py --free-text --output-dir models/voice-local
+python tools/verify_voice.py --model-dir models/voice-local
+python tools/create_tokenizer_cases.py
+.\gradlew.bat :app:testDebugUnitTest -PvoiceFixtureDir=你本地的模型导出目录
 ```
 
-导出脚本默认离线加载本地缓存，需预先备齐运行库依赖及模型。Windows 如需额外 DLL 搜索目录，可在本地配置的 `dll_directories` 中设置。
+验证通过后生成`dist/voice-local.zip`。完整原精度包约2.93GB，导入时还需要解压空间，建议预留至少10GB存储。`verification.json`记录电脑数值对照，不替代实机听音。
 
-默认导出目录为 `models/voice-benchmark`。工具将复数 RoPE 换成等价实数运算，并检查原始 PyTorch 数值。验证通过后生成 `dist/voice-benchmark.zip`；完整采样使用 `0.999 → 0` 时间顺序，音频对比使用添加水印前的解码输出，报告位于导出目录的 `verification.json`。`--quick` 只进行快速检查，不生成分发包。
+固定句对照仍可使用不带`--free-text`的导出方式，再运行`tools/verify_benchmark.py --render`。扩散保持原版`0.999 → 0`降序时间及独立CFG。
 
-模型、APK、训练数据、密钥、个人配置、交接文档、设备报告和生成音频均不纳入源码仓库。
+`tools/quantize_voice.py`用于探索候选量化方案。未达到音频比较阈值时不会生成可安装包，原精度包保留。本轮候选未被采用。
 
-## 上游资料
+## 导出私人角色包
 
-- [Irodori-TTS](https://github.com/Aratako/Irodori-TTS)：模型及 LoRA 运行接口。
-- [ONNX Runtime](https://github.com/microsoft/onnxruntime)：Android 推理运行库。
+```powershell
+python tools/export_character_pack.py --desktop-dir 你自己的桌面项目目录 --character 你自己的角色ID
+```
+
+输出`dist/character-pack.zip`，包含当前阶段设定、允许的剧情片段和仅用于合成的读音规则，不包含聊天记录、记忆、API密钥或声音权重。显示台词始终保留原姓名写法。
+
+## 上游与协议
+
+- [Irodori-TTS](https://github.com/Aratako/Irodori-TTS)
+- [ONNX Runtime](https://github.com/microsoft/onnxruntime)
+- [DeepSeek思考模式](https://api-docs.deepseek.com/guides/thinking_mode/)
+- [千问深度思考](https://help.aliyun.com/zh/model-studio/deep-thinking)
+- [OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat)

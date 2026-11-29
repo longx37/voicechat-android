@@ -1,0 +1,199 @@
+package local.voicechat.android.speech
+
+import ai.onnxruntime.OnnxTensor
+import ai.onnxruntime.OrtEnvironment
+import ai.onnxruntime.OrtSession
+import android.content.Context
+import android.os.Build
+import android.os.Debug
+import android.os.SystemClock
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.nio.FloatBuffer
+import java.nio.LongBuffer
+import java.util.Random
+import kotlin.coroutines.coroutineContext
+import kotlin.math.expm1
+import kotlin.math.max
+import kotlin.math.round
+
+object VoiceEngine {
+    data class Speech(val samples: FloatArray, val sampleRate: Int, val report: JSONObject)
+    private class NeedsSplit : IllegalArgumentException("文字需要分段")
+
+    suspend fun generate(context: Context, text: String, steps: Int, progress: (String) -> Unit): File {
+        val speech = synthesize(context, text, steps, progress)
+        coroutineContext.ensureActive()
+        return VoiceResults.save(context, speech.samples, speech.sampleRate, speech.report)
+    }
+
+    suspend fun synthesize(context: Context, text: String, steps: Int, progress: (String) -> Unit): Speech =
+        synthesizePersistent(context, text, steps, progress, null)
+
+    suspend fun synthesizePersistent(context: Context, text: String, steps: Int, progress: (String) -> Unit,
+        checkpoint: GenerationCheckpoint?): Speech = withContext(Dispatchers.Default) {
+        require(text.length <= 4000) { "文字过长，请分批输入" }
+        val normalized = VoiceTokenizer.normalize(text)
+        require(normalized.isNotBlank()) { "请输入要合成的日文" }
+        progress("正在准备语音…")
+        SpeechExecution.mutex.withLock {
+            val started = SystemClock.elapsedRealtime()
+            val initialParts = SpeechChunks.split(normalized).filter { it.isNotBlank() }
+            val signature = GenerationCheckpoint.hash(File(ModelPacks.voice(context), "manifest.json").readText())
+            checkpoint?.open(normalized, steps, signature, initialParts)
+            val pending = ArrayDeque(checkpoint?.pending() ?: initialParts)
+            val parts = ArrayList(checkpoint?.completed() ?: emptyList<Speech>())
+            while (pending.isNotEmpty()) {
+                coroutineContext.ensureActive()
+                val piece = pending.removeFirst()
+                try {
+                    val part = synthesizeSegment(context, piece, steps, checkpoint) { message ->
+                        progress("第${parts.size + 1}段：$message")
+                    }
+                    checkpoint?.complete(part, pending.toList())
+                    parts.add(part)
+                } catch (_: NeedsSplit) {
+                    val smaller = SpeechChunks.halve(piece)
+                    for (part in smaller.asReversed()) pending.addFirst(part)
+                    checkpoint?.pending(pending.toList())
+                }
+            }
+            val rate = parts.first().sampleRate
+            val pause = (rate * .12).toInt()
+            val size = parts.sumOf { it.samples.size } + pause * (parts.size - 1)
+            val combined = FloatArray(size)
+            var offset = 0
+            for (part in parts) { part.samples.copyInto(combined, offset); offset += part.samples.size + pause }
+            val report = JSONObject(parts.first().report.toString()).apply {
+                put("text", text); put("normalized_text", normalized); put("segment_count", parts.size)
+                put("audio_seconds", combined.size.toDouble() / rate)
+                put("frames", parts.sumOf { it.report.getInt("frames") })
+                put("pause_samples", pause * (parts.size - 1))
+                put("total_ms", SystemClock.elapsedRealtime() - started)
+                put("observed_peak_pss_mb", parts.maxOf { it.report.getDouble("observed_peak_pss_mb") })
+                if (parts.size > 1) put("segments", JSONArray(parts.map { it.report }))
+            }
+            progress("生成完成：${combined.size.toDouble() / rate}秒语音，共${parts.size}段；用时 ${(SystemClock.elapsedRealtime() - started) / 1000.0}秒")
+            Speech(combined, rate, report)
+        }
+    }
+
+    private suspend fun synthesizeSegment(context: Context, text: String, steps: Int, checkpoint: GenerationCheckpoint?, progress: (String) -> Unit): Speech =
+        withContext(Dispatchers.Default) {
+            require(steps in listOf(8, 40))
+            require(ModelPacks.voiceReady(context)) { "请先导入支持文字输入的语音包" }
+            val directory = ModelPacks.voice(context)
+            val spec = JSONObject(File(directory, "manifest.json").readText())
+            require(spec.getString("kind") == "free_text_tts" && spec.getInt("schema") == 2)
+            require(spec.getString("schedule") == "descending_0.999_to_0")
+            val started = SystemClock.elapsedRealtime()
+            progress("正在处理文字…")
+            val encoded = VoiceTokenizer.load(directory).encode(text, spec.getInt("max_text_tokens"))
+            coroutineContext.ensureActive()
+            val env = OrtEnvironment.getEnvironment()
+            var observedPss = Debug.getPss()
+            val options = OrtSession.SessionOptions().apply {
+                setIntraOpNumThreads(4); setInterOpNumThreads(1)
+                addConfigEntry("session.intra_op.allow_spinning", "0")
+            }
+            options.use {
+                val frontendStart = SystemClock.elapsedRealtime()
+                progress("正在编码新文字并预测语音长度…")
+                val conditions = VoiceRuntime.borrow(directory, "frontend.onnx", options).use { frontend ->
+                    OnnxTensor.createTensor(env, LongBuffer.wrap(encoded.ids), longArrayOf(1, encoded.ids.size.toLong())).use { ids ->
+                        frontend.run(mapOf("input_ids" to ids))
+                    }
+                }
+                conditions.use {
+                    val frontendMs = SystemClock.elapsedRealtime() - frontendStart
+                    observedPss = max(observedPss, Debug.getPss())
+                    coroutineContext.ensureActive()
+                    val prediction = expm1((conditions[0] as OnnxTensor).floatBuffer.get(0).toDouble())
+                    require(prediction.isFinite() && prediction > 0) { "语音长度预测无效" }
+                    if (prediction > spec.getInt("max_frames") + .5) throw NeedsSplit()
+                    val frames = round(prediction).toInt().coerceAtLeast(spec.getInt("min_frames"))
+                    val dimension = spec.getInt("latent_dim")
+                    require(frames in 1..750 && dimension in 1..128)
+                    val shape = longArrayOf(1, frames.toLong(), dimension.toLong())
+                    val count = frames * dimension
+                    val restored = checkpoint?.loadStep(text, shape, steps)
+                    val firstStep = restored?.nextStep ?: 0
+                    val seed = restored?.seed ?: System.currentTimeMillis()
+                    val random = Random(seed)
+                    val x = restored?.latent ?: FloatArray(count) { random.nextGaussian().toFloat() }
+                    checkpoint?.saveStep(text, shape, steps, firstStep, seed, x)
+                    val scales = spec.getJSONArray("cfg_scales").let { a -> FloatArray(a.length()) { a.getDouble(it).toFloat() } }
+                    require(scales.size == 2 && spec.getInt("cfg_batch") == 3)
+                    val kv = (0 until spec.getInt("text_kv_count")).associate {
+                        "text_kv_$it" to (conditions[it + 1] as OnnxTensor)
+                    }
+                    val loadStart = SystemClock.elapsedRealtime()
+                    progress("正在加载语音生成模型…")
+                    var loadMs: Long
+                    var diffusionMs: Long
+                    VoiceRuntime.borrow(directory, "denoiser.onnx", options).use { denoiser ->
+                        loadMs = SystemClock.elapsedRealtime() - loadStart
+                        val diffusionStart = SystemClock.elapsedRealtime()
+                        for (step in firstStep until steps) {
+                            coroutineContext.ensureActive()
+                            progress("正在生成：${step + 1}/$steps")
+                            val t = EulerSampler.time(step, steps)
+                            val batch = if (t >= spec.getDouble("cfg_min_t")) 3 else 1
+                            val expanded = FloatArray(count * batch)
+                            repeat(batch) { x.copyInto(expanded, it * count) }
+                            val inputShape = shape.clone().apply { this[0] = batch.toLong() }
+                            OnnxTensor.createTensor(env, FloatBuffer.wrap(expanded), inputShape).use { latent ->
+                                OnnxTensor.createTensor(env, FloatBuffer.wrap(FloatArray(batch) { t }), longArrayOf(batch.toLong())).use { time ->
+                                    denoiser.run(kv + mapOf("x_t" to latent, "t" to time)).use { result ->
+                                        val values = FloatArray(count * batch)
+                                        (result[0] as OnnxTensor).floatBuffer.get(values)
+                                        EulerSampler.advance(x, values, batch, scales, EulerSampler.time(step + 1, steps) - t)
+                                    }
+                                }
+                            }
+                            checkpoint?.saveStep(text, shape, steps, step + 1, seed, x)
+                            observedPss = max(observedPss, Debug.getPss())
+                        }
+                        diffusionMs = SystemClock.elapsedRealtime() - diffusionStart
+                    }
+                    coroutineContext.ensureActive()
+                    progress("正在解码语音…")
+                    val decodeStart = SystemClock.elapsedRealtime()
+                    val audio = VoiceRuntime.borrow(directory, "decoder.onnx", options).use { decoder ->
+                        OnnxTensor.createTensor(env, FloatBuffer.wrap(x), shape).use { latent ->
+                            decoder.run(mapOf("latent" to latent)).use { result ->
+                                val buffer = (result[0] as OnnxTensor).floatBuffer
+                                FloatArray(buffer.remaining()).also { buffer.get(it) }
+                            }
+                        }
+                    }
+                    val decodeMs = SystemClock.elapsedRealtime() - decodeStart
+                    observedPss = max(observedPss, Debug.getPss())
+                    coroutineContext.ensureActive()
+                    val rate = spec.getInt("sample_rate")
+                    require(audio.size == frames * spec.getInt("hop_length") && audio.all { it.isFinite() }) { "生成结果无效" }
+                    val report = JSONObject().apply {
+                        put("device", "${Build.MANUFACTURER} ${Build.MODEL}")
+                        put("android", Build.VERSION.RELEASE); put("abi", Build.SUPPORTED_ABIS.first())
+                        put("kind", "free_text_tts"); put("text", text); put("normalized_text", encoded.normalized)
+                        put("scope", spec.getString("scope")); put("adapter_sha256", spec.getString("adapter_sha256"))
+                        put("steps", steps); put("resumed_from_step", firstStep); put("threads", 4); put("seed", seed); put("noise_generator", "java.util.Random.nextGaussian")
+                        put("text_tokens", encoded.ids.size); put("predicted_frames", prediction); put("frames", frames)
+                        put("sample_rate", rate); put("frontend_load_and_run_ms", frontendMs); put("load_ms", loadMs)
+                        put("diffusion_ms", diffusionMs); put("decoder_load_and_run_ms", decodeMs)
+                        put("audio_seconds", audio.size.toDouble() / rate)
+                        put("observed_peak_pss_mb", observedPss / 1024.0)
+                        put("total_ms", SystemClock.elapsedRealtime() - started)
+                        put("listening_quality_verified", false)
+                    }
+                    progress("生成完成：${audio.size.toDouble() / rate}秒语音；用时 ${(SystemClock.elapsedRealtime() - started) / 1000.0}秒")
+                    Speech(audio, rate, report)
+                }
+            }
+        }
+}

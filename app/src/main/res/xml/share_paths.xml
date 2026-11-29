@@ -1,3 +1,4 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <files-path name="results" path="results/" />
+    <cache-path name="shared_voice" path="shared-voice/" />
 </paths>

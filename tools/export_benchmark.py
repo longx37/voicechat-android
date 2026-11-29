@@ -18,6 +18,7 @@ parser=argparse.ArgumentParser(description="Export a local fixed-sentence speech
 parser.add_argument('--config',type=Path,default=APP/'tools/local/export-config.json')
 parser.add_argument('--output-dir',type=Path,default=APP/'models/voice-benchmark')
 parser.add_argument('--reference-only',action='store_true')
+parser.add_argument('--free-text',action='store_true',help='Export a model pack accepting new text on the phone.')
 args=parser.parse_args()
 if not args.config.is_file():
     parser.error('Create a local config from tools/export-config.example.json; see README.md.')
@@ -125,6 +126,10 @@ def main():
         model_device='cuda',model_precision='fp32',codec_device='cpu'))
     runtime.model=load_lora_adapter(runtime.model,ADAPTER,is_trainable=False,torch_device='cuda').merge_and_unload()
     runtime.model.eval()
+    if args.free_text:
+        from free_text_export import export_free_text
+        export_free_text(runtime, OUT, config, use_real_rotary, digest)
+        return
     original=runtime.model.forward_with_encoded_conditions
     captured={}
     def capture(*args,**kwargs):
