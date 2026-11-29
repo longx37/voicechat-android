@@ -23,7 +23,8 @@ import java.io.File
 data class ChatState(val name: String = "角色", val stage: String = "", val messages: List<ChatMessage> = emptyList(),
     val draft: String = "", val busy: Boolean = false, val voiceBusy: Boolean = false, val status: String = "",
     val model: String = "未设置API", val models: List<String> = emptyList(), val loadingModels: Boolean = false,
-    val autoSpeak: Boolean = true, val steps: Int = 40, val catalogProvider: ApiProvider? = null)
+    val autoSpeak: Boolean = true, val steps: Int = 40, val catalogProvider: ApiProvider? = null,
+    val backgroundRevision: Long = 0)
 
 class ChatViewModel @JvmOverloads constructor(
     application: Application,
@@ -89,6 +90,16 @@ class ChatViewModel @JvmOverloads constructor(
         }
     }
     fun notes() = database.memory(profile.id).getString("notes")
+    fun importBackground(uri: Uri) { viewModelScope.launch {
+        try {
+            withContext(Dispatchers.IO) { SceneBackground.import(context, uri) }
+            mutable.update { it.copy(backgroundRevision = System.currentTimeMillis(), status = "背景已更新，横竖屏自动居中裁切") }
+        } catch (error: Exception) { mutable.update { it.copy(status = error.message ?: "背景导入失败") } }
+    } }
+    fun clearBackground() {
+        SceneBackground.file(context).delete()
+        mutable.update { it.copy(backgroundRevision = System.currentTimeMillis()) }
+    }
     fun saveNotes(text: String) { database.saveNotes(profile.id, text); mutable.update { it.copy(status = "本地备注已保存") } }
     fun resetMemory() { database.resetMemory(profile.id); mutable.update { it.copy(status = "自动记忆已清除；聊天记录保留，旧对话不再自动带入") } }
     private fun refresh() { mutable.update { it.copy(messages = database.messages(profile.id)) } }

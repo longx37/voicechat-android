@@ -4,6 +4,18 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.text.BasicTextField
+import android.graphics.BitmapFactory
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
+import android.content.res.Configuration
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -22,32 +34,43 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.Dp
 
 @Composable
 private fun GameIcon(symbol: String, description: String, enabled: Boolean = true, action: () -> Unit) {
-    FilledTonalIconButton(onClick = action, enabled = enabled, shape = MaterialTheme.shapes.small, modifier = Modifier.size(48.dp).semantics { contentDescription = description }) {
-        Text(symbol, fontSize = 24.sp)
+    val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+    FilledTonalIconButton(onClick = action, enabled = enabled, shape = MaterialTheme.shapes.small, modifier = Modifier.size(if (landscape) 28.dp else 40.dp).semantics { contentDescription = description }) {
+        Text(symbol, fontSize = if (landscape) 16.sp else 20.sp)
+    }
     }
 }
 
 @Composable
 fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: () -> Unit, onExit: () -> Unit) {
     val state by model.state.collectAsState()
+    val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val context = LocalContext.current
+    var background by remember { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(state.backgroundRevision) {
+        background = withContext(Dispatchers.IO) { BitmapFactory.decodeFile(SceneBackground.file(context).absolutePath)?.asImageBitmap() }
+    }
     var history by rememberSaveable { mutableStateOf(false) }
     BackHandler(history) { history = false }
-    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFFF0E3D3), Color(0xFFFFF9ED)))).safeDrawingPadding().imePadding()) {
-        Text("VoiceChat", color = Color(0xFF8F7B68), modifier = Modifier.padding(20.dp), fontSize = 16.sp)
-        Column(Modifier.align(Alignment.BottomCenter).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFFF0E3D3), Color(0xFFFFF9ED))))) {
+        background?.let { Image(it, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alignment = Alignment.Center) }
+        Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+        Column(Modifier.align(Alignment.BottomCenter).padding(if (landscape) 10.dp else 16.dp), verticalArrangement = Arrangement.spacedBy(if (landscape) 4.dp else 8.dp)) {
             Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Surface(color = Color(0xFFFDF5E8).copy(alpha = .94f), shape = MaterialTheme.shapes.large, modifier = Modifier.weight(1f)) {
-                    Column(Modifier.padding(18.dp).heightIn(min = 130.dp, max = 250.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(state.name, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleMedium)
+                    Column(Modifier.padding(if (landscape) 9.dp else 12.dp).heightIn(max = if (landscape) 105.dp else 220.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(if (landscape) 3.dp else 6.dp)) {
+                        Text(state.name, color = MaterialTheme.colorScheme.primary, fontSize = if (landscape) 12.sp else 14.sp, lineHeight = if (landscape) 16.sp else 20.sp)
                         val latest = state.messages.lastOrNull { it.role == "assistant" }
-                        Text(latest?.text ?: "配置API并导入角色设定后，就可以开始聊天。", fontSize = 21.sp)
-                        if (!latest?.translation.isNullOrBlank()) Text(latest!!.translation, color = Color(0xFF897568), fontSize = 16.sp)
+                        Text(latest?.text ?: "配置API并导入角色设定后，就可以开始聊天。", fontSize = if (landscape) 14.sp else 17.sp, lineHeight = if (landscape) 19.sp else 25.sp)
+                        if (!latest?.translation.isNullOrBlank()) Text(latest!!.translation, color = Color(0xFF897568), fontSize = if (landscape) 11.sp else 13.sp, lineHeight = if (landscape) 16.sp else 20.sp)
                     }
                 }
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(if (landscape) 4.dp else 8.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         GameIcon("≡", "历史记录") { history = true }
                         GameIcon("⚙", "设置", !state.busy, onSettings)
@@ -60,12 +83,21 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (landscape) Surface(modifier = Modifier.weight(1f), color = Color(0xFFFFFAF1),
+                    shape = MaterialTheme.shapes.medium, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) {
+                    BasicTextField(value = state.draft, onValueChange = model::edit, singleLine = true,
+                        textStyle = LocalTextStyle.current.copy(fontSize = 12.sp, lineHeight = 16.sp, color = Color(0xFF513E2E)),
+                        modifier = Modifier.heightIn(min = 32.dp).padding(horizontal = 10.dp, vertical = 7.dp),
+                        decorationBox = { field -> Box { if (state.draft.isEmpty()) Text("输入中文…", fontSize = 12.sp, lineHeight = 16.sp, color = Color(0xFF897568)); field() } })
+                } else {
                 OutlinedTextField(value = state.draft, onValueChange = model::edit, modifier = Modifier.weight(1f),
-                    maxLines = 3, placeholder = { Text("输入中文…") }, shape = MaterialTheme.shapes.medium,
+                    textStyle = LocalTextStyle.current.copy(fontSize = if (landscape) 12.sp else 15.sp),
+                    maxLines = if (landscape) 1 else 3, placeholder = { Text("输入中文…", fontSize = if (landscape) 12.sp else 15.sp) }, shape = MaterialTheme.shapes.medium,
                     colors = OutlinedTextFieldDefaults.colors(unfocusedContainerColor = Color(0xFFFFFAF1), focusedContainerColor = Color(0xFFFFFAF1)))
+                }
                 GameIcon("▷", "发送", !state.busy && state.draft.isNotBlank(), model::send)
             }
-            if (state.status.isNotBlank()) Text(state.status, fontSize = 12.sp, color = Color(0xFF8F7B68))
+            if (state.status.isNotBlank()) Text(state.status, fontSize = if (landscape) 10.sp else 11.sp, lineHeight = if (landscape) 14.sp else 16.sp, color = Color(0xFF665348), modifier = Modifier.background(Color(0xFFFFFAF1).copy(alpha = .9f)))
         }
         if (history) {
             val scroll = rememberLazyListState()
@@ -91,6 +123,7 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
         }
     }
 }
+}
 
 @Composable
 fun ChatSettingsScreen(model: ChatViewModel, onBack: () -> Unit, onVoice: () -> Unit, fullscreen: Boolean, onFullscreen: () -> Unit,
@@ -101,6 +134,7 @@ fun ChatSettingsScreen(model: ChatViewModel, onBack: () -> Unit, onVoice: () -> 
     var notes by remember { mutableStateOf(model.notes()) }
     var reset by remember { mutableStateOf(false) }
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(model::importCharacter) }
+    val backgroundPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(model::importBackground) }
     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(20.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onBack) { Text("‹ 返回") }
@@ -152,6 +186,8 @@ fun ChatSettingsScreen(model: ChatViewModel, onBack: () -> Unit, onVoice: () -> 
         OutlinedButton(onClick = onFiles) { Text("语音文件 · 播放与删除") }
         OutlinedButton(onClick = onVoice) { Text("语音测试与模型导入") }
         OutlinedButton(onClick = onFullscreen) { Text(if (fullscreen) "退出全屏" else "进入全屏") }
+        OutlinedButton(onClick = { backgroundPicker.launch(arrayOf("image/*")) }) { Text("选择背景图片") }
+        TextButton(onClick = model::clearBackground) { Text("恢复默认背景") }
         Text(state.status, color = MaterialTheme.colorScheme.primary)
         Spacer(Modifier.height(20.dp))
     }
