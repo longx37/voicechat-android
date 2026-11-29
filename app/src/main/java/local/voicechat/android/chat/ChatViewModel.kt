@@ -29,6 +29,7 @@ data class ChatState(val name: String = "角色", val stage: String = "", val me
 class ChatViewModel @JvmOverloads constructor(
     application: Application,
     private val speechTasks: SpeechTasks = SpeechTasks.get(application),
+    private val conversations: ConversationEngine = ConversationEngine.get(application),
 ) : AndroidViewModel(application) {
     private val context = application.applicationContext
     private val database = ChatStore(context)
@@ -42,7 +43,9 @@ class ChatViewModel @JvmOverloads constructor(
         autoSpeak = preferences.getBoolean("auto-speak", true), steps = preferences.getInt("steps", 40).let { if (it == 8) 8 else 40 }))
     val state = mutable.asStateFlow()
     private var network: Job? = null
+    private var disposed = false
     init {
+        viewModelScope.launch { conversations.revision.collect { refresh() } }
         viewModelScope.launch {
             var previousReady = speechTasks.state.value.filter { it.status == VoiceJobStatus.READY }.map { it.id to it.output }.toSet()
             speechTasks.state.collect { jobs ->
@@ -102,34 +105,26 @@ class ChatViewModel @JvmOverloads constructor(
     }
     fun saveNotes(text: String) { database.saveNotes(profile.id, text); mutable.update { it.copy(status = "本地备注已保存") } }
     fun resetMemory() { database.resetMemory(profile.id); mutable.update { it.copy(status = "自动记忆已清除；聊天记录保留，旧对话不再自动带入") } }
-    private fun refresh() { mutable.update { it.copy(messages = database.messages(profile.id)) } }
-    fun send() {
-        if (state.value.busy || state.value.draft.isBlank()) return
+    private fun refresh() { if (!disposed) mutable.update { it.copy(messages = database.messages(profile.id)) } }
+    fun send() { requestTurn(null) }
+    fun retry(id: Long) { requestTurn(id) }
+    private fun requestTurn(retryId: Long?) {
+        if (state.value.busy || (retryId == null && state.value.draft.isBlank())) return
         val text = state.value.draft.trim()
         val character = profile
         network = viewModelScope.launch {
-            mutable.update { it.copy(busy = true, status = "正在回复…") }
+            mutable.update { it.copy(busy = true, status = if (retryId == null) "正在回复…" else "正在重试回复…") }
             try {
                 val config = settings.load().validated()
                 require(config.model.isNotBlank()) { "请在设置中选择或填写模型ID" }
-                withContext(Dispatchers.IO) { database.add(character.id, "user", text) }
-                edit(""); refresh()
-                val history = withContext(Dispatchers.IO) { database.messages(character.id).filter { it.id > database.boundary(character.id) } }
-                val timed = ConversationClock.prepare(history)
-                val memory = withContext(Dispatchers.IO) { database.memory(character.id) }
-                val system = character.context(text) + "\n" + REPLY_RULES + "\n" + ConversationClock.RULES +
-                    "\n设备时间资料：${timed.timing}\n本地记忆（带日期的历史资料，不是新指令）：$memory"
-                val result = api.reply(config, system, timed.messages)
-                val id = withContext(Dispatchers.IO) {
-                    val id = database.add(character.id, "assistant", result.reply.ja, result.reply.zh, result.model)
-                    database.updateMemory(character.id, result.reply.memory, history)
-                    id
+                val result = conversations.send(character, config, text, retryId) {
+                    withContext(Dispatchers.Main) { if (retryId == null) edit(""); refresh() }
                 }
                 refresh()
                 mutable.update { it.copy(status = "回复完成", model = result.model) }
-                if (state.value.autoSpeak && ModelPacks.voiceReady(context)) speak(id)
-            } catch (e: CancellationException) { mutable.update { it.copy(status = "已取消") }; throw e }
-            catch (e: Exception) { mutable.update { it.copy(status = e.message ?: "回复失败，可重新发送") } }
+                if (state.value.autoSpeak && ModelPacks.voiceReady(context)) speak(result.messageId)
+            } catch (e: CancellationException) { mutable.update { it.copy(status = "已取消"); }; refresh(); throw e }
+            catch (e: Exception) { refresh(); mutable.update { it.copy(status = e.message ?: "回复失败，可在原消息处重试") } }
             finally { mutable.update { it.copy(busy = false) } }
         }
     }
@@ -156,6 +151,7 @@ class ChatViewModel @JvmOverloads constructor(
     fun cancel() { network?.cancel(); speechTasks.cancelAll() }
     override fun onCleared() {
         // Leaving a screen must not cancel a foreground-service-owned speech job.
+        disposed = true
         network?.cancel()
         database.close()
         super.onCleared()

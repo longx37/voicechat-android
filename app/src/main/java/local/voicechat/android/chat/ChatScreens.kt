@@ -56,6 +56,9 @@ private fun GameControl(symbol: String, description: String, enabled: Boolean = 
 @Composable
 fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: () -> Unit, onExit: () -> Unit) {
     val state by model.state.collectAsState()
+    val failedTurn = state.messages.lastOrNull()?.takeIf { it.role == "user" && it.delivery in setOf(Delivery.FAILED, Delivery.CANCELLED) }
+    val canRetry = state.draft.isBlank() && failedTurn != null
+    val sendAction = { if (canRetry) model.retry(failedTurn!!.id) else model.send() }
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val context = LocalContext.current
     var background by remember { mutableStateOf<ImageBitmap?>(null) }
@@ -115,8 +118,8 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
                     maxLines = if (landscape) 1 else 3, placeholder = { Text("输入中文…", fontSize = if (landscape) 12.sp else 15.sp) }, shape = MaterialTheme.shapes.medium,
                     colors = OutlinedTextFieldDefaults.colors(unfocusedContainerColor = Color(0xFFFFFAF1), focusedContainerColor = Color(0xFFFFFAF1)))
                 }
-                if (landscape) GameControl("▷", "发送", !state.busy && state.draft.isNotBlank(), Modifier.width(98.dp).fillMaxHeight(), model::send)
-                else GameIcon("▷", "发送", !state.busy && state.draft.isNotBlank(), model::send)
+                if (landscape) GameControl(if (canRetry) "↻" else "▷", if (canRetry) "重试回复" else "发送", !state.busy && (canRetry || state.draft.isNotBlank()), Modifier.width(98.dp).fillMaxHeight(), sendAction)
+                else GameIcon(if (canRetry) "↻" else "▷", if (canRetry) "重试回复" else "发送", !state.busy && (canRetry || state.draft.isNotBlank()), sendAction)
             }
             if (state.status.isNotBlank()) Text(state.status, fontSize = if (landscape) 10.sp else 11.sp, lineHeight = if (landscape) 14.sp else 16.sp, color = Color(0xFF665348), modifier = Modifier.background(Color(0xFFFFFAF1).copy(alpha = .9f)))
         }
@@ -135,6 +138,11 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
                                 Text(if (row.role == "user") "你" else state.name, color = MaterialTheme.colorScheme.primary)
                                 Text(row.text, fontSize = 19.sp)
                                 if (row.translation.isNotBlank()) Text(row.translation, color = Color(0xFF897568))
+                                if (row.role == "user" && row.delivery == Delivery.PENDING) Text("正在回复…", style = MaterialTheme.typography.bodySmall)
+                                if (row.role == "user" && row.delivery in setOf(Delivery.FAILED, Delivery.CANCELLED)) {
+                                    Text(row.deliveryError, style = MaterialTheme.typography.bodySmall)
+                                    TextButton(enabled = !state.busy, onClick = { model.retry(row.id) }) { Text("重试回复") }
+                                }
                             }
                         }
                     }

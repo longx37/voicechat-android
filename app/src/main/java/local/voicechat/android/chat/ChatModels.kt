@@ -5,8 +5,11 @@ import org.json.JSONObject
 import java.time.Instant
 import java.time.ZoneId
 
+enum class Delivery { SENT, PENDING, FAILED, CANCELLED }
 data class ChatMessage(val id: Long, val role: String, val text: String, val translation: String,
-    val audio: String?, val model: String, val created: Long)
+    val audio: String?, val model: String, val created: Long, val delivery: Delivery = Delivery.SENT,
+    val deliveryError: String = "", val replyTo: Long? = null)
+data class TurnTicket(val id: Long, val attempt: String, val text: String)
 
 data class ChatReply(val ja: String, val zh: String, val memory: JSONObject?) {
     companion object {

@@ -5,9 +5,11 @@ import android.app.Activity
 import android.os.Bundle
 import local.voicechat.android.speech.SpeechTasks
 import local.voicechat.android.speech.VoiceRuntime
+import local.voicechat.android.chat.ConversationEngine
 
 class VoiceChatApplication : Application() {
     val speechTasks by lazy { SpeechTasks(this) }
+    val conversations by lazy { ConversationEngine(this) }
     @Volatile var isVisible = false
         private set
     private var visibleActivities = 0

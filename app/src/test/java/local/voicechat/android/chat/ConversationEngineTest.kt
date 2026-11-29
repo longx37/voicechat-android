@@ -1,0 +1,110 @@
+package local.voicechat.android.chat
+
+import android.app.Application
+import android.database.sqlite.SQLiteDatabase
+import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.*
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28])
+class ConversationEngineTest {
+    private val app: Application = ApplicationProvider.getApplicationContext()
+    private val profile = CharacterPack(JSONObject().put("id", "example").put("system_prompt", "示例角色"))
+    private val config = ApiConfig(ApiProvider.CUSTOM, "https://example.com/v1", "test-token", "example")
+    private fun answer() = ChatApi.Result(ChatReply("こんにちは。", "你好。", null), "example")
+    private fun <T> read(block: (ChatStore) -> T): T {
+        val db = ChatStore(app)
+        try { return block(db) } finally { db.close() }
+    }
+    @After fun clean() { app.deleteDatabase("chat.sqlite3") }
+
+    @Test fun explicitRetryKeepsOneUserMessageAndCompletedRetryDoesNotCallApiAgain() = runBlocking {
+        var calls = 0
+        val engine = ConversationEngine(app, { _, _, _ -> if (++calls == 1) error("network unavailable") else answer() }, Dispatchers.Unconfined)
+        try { engine.send(profile, config, "你好"); fail("Expected first request failure") } catch (_: IllegalStateException) { }
+        val failed = read { it.messages("example").single() }
+        assertEquals(Delivery.FAILED, failed.delivery)
+        val result = engine.send(profile, config, "", failed.id)
+        assertEquals(result, engine.send(profile, config, "", failed.id))
+        assertEquals(2, calls)
+        val rows = read { it.messages("example") }
+        assertEquals(2, rows.size)
+        assertEquals(failed.id, rows.first().id)
+        assertEquals(failed.id, rows.last().replyTo)
+        assertEquals(Delivery.SENT, rows.first().delivery)
+    }
+    @Test fun cancellationIsDurableAndExplicitRetryCanComplete() = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        var calls = 0
+        val engine = ConversationEngine(app, { _, _, _ -> calls++; gate.await(); answer() }, Dispatchers.Unconfined)
+        val running = launch(Dispatchers.Unconfined) { engine.send(profile, config, "你好") }
+        val pending = read { it.messages("example").single() }
+        assertEquals(Delivery.PENDING, pending.delivery)
+        running.cancelAndJoin()
+        assertEquals(Delivery.CANCELLED, read { it.messages("example").single().delivery })
+        gate.complete(Unit)
+        engine.send(profile, config, "", pending.id)
+        assertEquals(2, calls)
+        assertEquals(2, read { it.messages("example").size })
+    }
+    @Test fun secondLiveRequestIsRejectedBeforeAddingAnotherMessage() = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        val engine = ConversationEngine(app, { _, _, _ -> gate.await(); answer() }, Dispatchers.Unconfined)
+        val first = launch(Dispatchers.Unconfined) { engine.send(profile, config, "你好") }
+        try { engine.send(profile, config, "第二次"); fail("Expected active request rejection") } catch (_: IllegalStateException) { }
+        assertEquals(1, read { it.messages("example").size })
+        gate.complete(Unit); first.join()
+    }
+    @Test fun processRestartMarksOrphanPendingWithoutAutomaticallyRequestingApi() {
+        val ticket = read { it.beginTurn("example", "你好", null) }
+        var calls = 0
+        ConversationEngine(app, { _, _, _ -> calls++; answer() }, Dispatchers.Unconfined)
+        val recovered = read { it.messages("example").single() }
+        assertEquals(ticket.id, recovered.id)
+        assertEquals(Delivery.FAILED, recovered.delivery)
+        assertEquals(0, calls)
+    }
+    @Test fun retryCannotCrossMemoryResetBoundary() = runBlocking {
+        val engine = ConversationEngine(app, { _, _, _ -> error("failed") }, Dispatchers.Unconfined)
+        try { engine.send(profile, config, "旧消息") } catch (_: IllegalStateException) { }
+        val id = read { it.messages("example").single().id }
+        read { it.resetMemory("example") }
+        try { engine.send(profile, config, "", id); fail("Expected reset boundary rejection") }
+        catch (expected: IllegalArgumentException) { assertTrue(expected.message!!.contains("记忆清除")) }
+    }
+    @Test fun versionOneDatabaseRetainsTextAudioAndMemoryAfterMigration() {
+        val path = app.getDatabasePath("chat.sqlite3"); path.parentFile!!.mkdirs()
+        val old = SQLiteDatabase.openOrCreateDatabase(path, null)
+        old.execSQL("CREATE TABLE messages(id INTEGER PRIMARY KEY AUTOINCREMENT, character TEXT NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL, translation TEXT NOT NULL, audio TEXT, model TEXT NOT NULL, created INTEGER NOT NULL)")
+        old.execSQL("CREATE TABLE memory(character TEXT PRIMARY KEY, summary TEXT NOT NULL DEFAULT '', summary_ms INTEGER NOT NULL DEFAULT 0, notes TEXT NOT NULL DEFAULT '', boundary INTEGER NOT NULL DEFAULT 0)")
+        old.execSQL("CREATE TABLE facts(character TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, source_id INTEGER NOT NULL, quote TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(character,key))")
+        old.execSQL("INSERT INTO messages VALUES(1,'example','assistant','hello','你好','chat-audio/1.wav','example',123)")
+        old.execSQL("INSERT INTO memory VALUES('example','摘要',123,'备注',0)")
+        old.version = 1; old.close()
+        read { db ->
+            val message = db.messages("example").single()
+            assertEquals("chat-audio/1.wav", message.audio)
+            assertEquals(Delivery.SENT, message.delivery)
+            assertEquals("备注", db.memory("example").getString("notes"))
+            assertEquals(2, db.readableDatabase.version)
+        }
+    }
+    @Test fun lateRetryCannotOverwriteANewerFact() {
+        read { db ->
+            val old = db.add("example", "user", "我喜欢咖啡")
+            val recent = db.add("example", "user", "我现在喜欢热茶")
+            fun update(id: Long, quote: String, value: String) = JSONObject().put("facts", org.json.JSONArray().put(
+                JSONObject().put("key", "drink").put("value", value).put("source_id", id).put("quote", quote)))
+            db.updateMemory("example", update(recent, "喜欢热茶", "热茶"), db.messages("example"))
+            db.updateMemory("example", update(old, "喜欢咖啡", "咖啡"), db.messages("example"))
+            assertEquals("热茶", db.memory("example").getJSONArray("facts").getJSONObject(0).getString("value"))
+        }
+    }
+}

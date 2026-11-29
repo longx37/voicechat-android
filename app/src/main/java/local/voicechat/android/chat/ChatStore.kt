@@ -4,24 +4,81 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import android.database.Cursor
+import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
 
-class ChatStore(context: Context) : SQLiteOpenHelper(context, "chat.sqlite3", null, 1) {
+class ChatStore(context: Context) : SQLiteOpenHelper(context, "chat.sqlite3", null, 2) {
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE messages(id INTEGER PRIMARY KEY AUTOINCREMENT, character TEXT NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL, translation TEXT NOT NULL, audio TEXT, model TEXT NOT NULL, created INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE messages(id INTEGER PRIMARY KEY AUTOINCREMENT, character TEXT NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL, translation TEXT NOT NULL, audio TEXT, model TEXT NOT NULL, created INTEGER NOT NULL, delivery TEXT NOT NULL DEFAULT 'SENT', delivery_error TEXT NOT NULL DEFAULT '', attempt TEXT NOT NULL DEFAULT '', reply_to INTEGER)")
         db.execSQL("CREATE INDEX message_character ON messages(character,id)")
+        db.execSQL("CREATE UNIQUE INDEX one_reply_per_turn ON messages(reply_to) WHERE reply_to IS NOT NULL")
         db.execSQL("CREATE TABLE memory(character TEXT PRIMARY KEY, summary TEXT NOT NULL DEFAULT '', summary_ms INTEGER NOT NULL DEFAULT 0, notes TEXT NOT NULL DEFAULT '', boundary INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE TABLE facts(character TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, source_id INTEGER NOT NULL, quote TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(character,key))")
     }
-    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
+        if (old < 2) {
+            db.execSQL("ALTER TABLE messages ADD COLUMN delivery TEXT NOT NULL DEFAULT 'SENT'")
+            db.execSQL("ALTER TABLE messages ADD COLUMN delivery_error TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE messages ADD COLUMN attempt TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE messages ADD COLUMN reply_to INTEGER")
+            db.execSQL("CREATE UNIQUE INDEX one_reply_per_turn ON messages(reply_to) WHERE reply_to IS NOT NULL")
+        }
+    }
+    private fun message(cursor: Cursor) = ChatMessage(cursor.getLong(0), cursor.getString(1), cursor.getString(2), cursor.getString(3),
+        if (cursor.isNull(4)) null else cursor.getString(4), cursor.getString(5), cursor.getLong(6),
+        Delivery.valueOf(cursor.getString(7)), cursor.getString(8), if (cursor.isNull(9)) null else cursor.getLong(9))
     fun messages(character: String): List<ChatMessage> {
         val rows = ArrayList<ChatMessage>()
-        readableDatabase.rawQuery("SELECT id,role,text,translation,audio,model,created FROM (SELECT * FROM messages WHERE character=? ORDER BY id DESC LIMIT 300) ORDER BY id", arrayOf(character)).use {
-            while (it.moveToNext()) rows.add(ChatMessage(it.getLong(0), it.getString(1), it.getString(2), it.getString(3),
-                if (it.isNull(4)) null else it.getString(4), it.getString(5), it.getLong(6)))
+        readableDatabase.rawQuery("SELECT id,role,text,translation,audio,model,created,delivery,delivery_error,reply_to FROM (SELECT * FROM messages WHERE character=? ORDER BY id DESC LIMIT 300) ORDER BY id", arrayOf(character)).use {
+            while (it.moveToNext()) rows.add(message(it))
         }
         return rows
+    }
+    fun replyFor(character: String, id: Long): ChatMessage? = readableDatabase.rawQuery(
+        "SELECT id,role,text,translation,audio,model,created,delivery,delivery_error,reply_to FROM messages WHERE reply_to=? AND character=?", arrayOf(id.toString(), character)).use {
+        if (it.moveToFirst()) message(it) else null
+    }
+    fun beginTurn(character: String, text: String, retryId: Long?): TurnTicket {
+        writableDatabase.beginTransaction()
+        try {
+            val attempt = UUID.randomUUID().toString()
+            val id: Long
+            val content: String
+            if (retryId == null) {
+                require(text.isNotBlank()) { "请输入消息" }
+                id = add(character, "user", text); content = text
+            } else {
+                require(retryId > boundary(character)) { "这条消息在记忆清除之前，请作为新消息发送" }
+                content = readableDatabase.rawQuery("SELECT text FROM messages WHERE id=? AND character=? AND role='user' AND delivery IN ('FAILED','CANCELLED')", arrayOf(retryId.toString(), character)).use {
+                    require(it.moveToFirst()) { "这条消息无法重试或正在回复" }; it.getString(0)
+                }
+                id = retryId
+            }
+            writableDatabase.update("messages", ContentValues().apply { put("delivery", "PENDING"); put("delivery_error", ""); put("attempt", attempt) }, "id=?", arrayOf(id.toString()))
+            writableDatabase.setTransactionSuccessful()
+            return TurnTicket(id, attempt, content)
+        } finally { writableDatabase.endTransaction() }
+    }
+    fun endTurn(ticket: TurnTicket, state: Delivery, error: String = ""): Boolean {
+        require(state != Delivery.PENDING)
+        return writableDatabase.update("messages", ContentValues().apply { put("delivery", state.name); put("delivery_error", error.take(500)) },
+            "id=? AND attempt=? AND delivery='PENDING'", arrayOf(ticket.id.toString(), ticket.attempt)) == 1
+    }
+    fun completeTurn(character: String, ticket: TurnTicket, result: ChatApi.Result, history: List<ChatMessage>): Long {
+        writableDatabase.beginTransaction()
+        try {
+            check(endTurn(ticket, Delivery.SENT)) { "请求已结束，回复不能重复保存" }
+            val id = add(character, "assistant", result.reply.ja, result.reply.zh, result.model)
+            writableDatabase.update("messages", ContentValues().apply { put("reply_to", ticket.id) }, "id=?", arrayOf(id.toString()))
+            updateMemory(character, result.reply.memory, history)
+            writableDatabase.setTransactionSuccessful()
+            return id
+        } finally { writableDatabase.endTransaction() }
+    }
+    fun recoverInterruptedTurns() {
+        writableDatabase.execSQL("UPDATE messages SET delivery='FAILED',delivery_error='上次回复中断，可手动重试' WHERE delivery='PENDING'")
     }
     fun add(character: String, role: String, text: String, translation: String = "", model: String = ""): Long =
         writableDatabase.insertOrThrow("messages", null, ContentValues().apply {
@@ -82,6 +139,10 @@ class ChatStore(context: Context) : SQLiteOpenHelper(context, "chat.sqlite3", nu
                 val quote = fact.opt("quote") as? String ?: continue
                 val row = users[fact.optLong("source_id", -1)] ?: continue
                 if (!Regex("[a-z][a-z0-9_]{0,39}").matches(key) || value.length !in 1..200 || quote.length !in 2..300 || !row.text.contains(quote)) continue
+                val newer = readableDatabase.rawQuery("SELECT source_id FROM facts WHERE character=? AND key=?", arrayOf(character, key)).use {
+                    it.moveToFirst() && it.getLong(0) > row.id
+                }
+                if (newer) continue
                 writableDatabase.insertWithOnConflict("facts", null, ContentValues().apply {
                     put("character", character); put("key", key); put("value", value); put("quote", quote); put("source_id", row.id); put("created", row.created)
                 }, SQLiteDatabase.CONFLICT_REPLACE)
@@ -90,9 +151,12 @@ class ChatStore(context: Context) : SQLiteOpenHelper(context, "chat.sqlite3", nu
             val ids = update.optJSONArray("source_ids")
             if (summary != null && summary.length in 1..900 && ids != null && ids.length() > 0) {
                 val cited = (0 until ids.length()).map { ids.optLong(it, -1) }
-                if (cited.all { id -> available.any { it.id == id } }) writableDatabase.update("memory", ContentValues().apply {
-                    put("summary", summary); put("summary_ms", available.filter { it.id in cited }.maxOf { it.created })
-                }, "character=?", arrayOf(character))
+                if (cited.all { id -> available.any { it.id == id } }) {
+                    val timestamp = available.filter { it.id in cited }.maxOf { it.created }
+                    writableDatabase.update("memory", ContentValues().apply {
+                        put("summary", summary); put("summary_ms", timestamp)
+                    }, "character=? AND summary_ms<?", arrayOf(character, timestamp.toString()))
+                }
             }
             writableDatabase.setTransactionSuccessful()
         } finally { writableDatabase.endTransaction() }
