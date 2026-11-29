@@ -9,6 +9,7 @@ import java.io.ByteArrayOutputStream
 import java.util.zip.ZipInputStream
 
 class CharacterPack(val json: JSONObject) {
+    data class Info(val id: String, val name: String, val stage: String, val version: String, val bytes: Long)
     val id: String get() = json.getString("id")
     val name: String get() = json.optString("name", "角色")
     val stage: String get() = json.optString("stage_label", "自定义日常")
@@ -59,13 +60,78 @@ class CharacterPack(val json: JSONObject) {
     }
 
     companion object {
-        fun load(context: Context): CharacterPack {
-            val file = File(context.filesDir, "character-pack.json")
-            return if (file.isFile) CharacterPack(JSONObject(file.readText())) else CharacterPack(JSONObject()
-                .put("id", "default").put("name", "角色").put("stage_label", "自定义日常"))
+        private val validId = Regex("[a-zA-Z0-9_-]{1,64}")
+        private fun preferences(context: Context) = context.getSharedPreferences("resources", 0)
+        private fun directory(context: Context) = File(context.filesDir, "character-packs").apply { mkdirs() }
+        private fun fallback() = CharacterPack(JSONObject().put("id", "default").put("name", "角色").put("stage_label", "自定义日常"))
+        private fun hash(bytes: ByteArray) = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        private fun read(file: File): CharacterPack? = runCatching {
+            require(file.length() <= 16 * 1024 * 1024)
+            android.util.AtomicFile(file).openRead().use { CharacterPack(JSONObject(it.bufferedReader().readText())) }.also {
+                require(validId.matches(it.id))
+                require(it.json.optString("system_prompt").length <= 40_000)
+                it.speechText("読音テスト")
+            }
+        }.getOrNull()
+        private fun save(file: File, bytes: ByteArray) {
+            val atomic = android.util.AtomicFile(file); val stream = atomic.startWrite()
+            try { stream.write(bytes); atomic.finishWrite(stream) }
+            catch (error: Throwable) { atomic.failWrite(stream); throw error }
+        }
+        /** Recover before any turn is allowed to use a newly committed stage. */
+        @Synchronized fun recoverImports(context: Context) {
+            val journal = android.util.AtomicFile(File(context.filesDir, "character-import.json"))
+            if (!journal.baseFile.exists() && !File(journal.baseFile.path + ".bak").exists()) return
+            val pending = journal.openRead().use { JSONObject(it.bufferedReader().readText()) }
+            val id = pending.getString("id"); require(validId.matches(id))
+            val file = File(directory(context), "$id.json")
+            val bytes = runCatching { android.util.AtomicFile(file).openRead().use { it.readBytes() } }.getOrNull()
+            if (bytes != null && hash(bytes) == pending.getString("sha256")) {
+                val db = ChatStore(context)
+                try { db.resetMemory(id) } finally { db.close() }
+            }
+            journal.delete()
+        }
+        @Synchronized fun available(context: Context): List<CharacterPack> {
+            recoverImports(context)
+            val legacy = File(context.filesDir, "character-pack.json")
+            read(legacy)?.let { old ->
+                val migrated = File(directory(context), "${old.id}.json")
+                if (!migrated.exists()) save(migrated, legacy.readBytes())
+            }
+            val all = directory(context).listFiles().orEmpty().filter { it.extension == "json" }.mapNotNull { file ->
+                read(file)?.takeIf { "${it.id}.json" == file.name }
+            }.sortedBy { it.name }
+            return if (all.isEmpty()) listOf(fallback()) else if (preferences(context).getString("character", "") == "default" && all.none { it.id == "default" }) all + fallback() else all
+        }
+        fun catalog(context: Context): List<Info> = available(context).map {
+            val bytes = it.json.toString().toByteArray(Charsets.UTF_8)
+            Info(it.id, it.name, it.stage, hash(bytes).take(8), File(directory(context), "${it.id}.json").takeIf(File::isFile)?.length() ?: bytes.size.toLong())
+        }
+        @Synchronized fun activate(context: Context, id: String) {
+            recoverImports(context)
+            require(validId.matches(id)) { "角色ID无效" }
+            require(read(File(directory(context), "$id.json"))?.id == id || id == "default") { "角色包不存在或已损坏" }
+            check(preferences(context).edit().putString("character", id).commit()) { "无法保存角色选择" }
+        }
+        @Synchronized fun load(context: Context): CharacterPack {
+            recoverImports(context)
+            val id = preferences(context).getString("character", "").orEmpty()
+            if (validId.matches(id)) return read(File(directory(context), "$id.json"))?.takeIf { it.id == id } ?: fallback()
+            val legacy = File(context.filesDir, "character-pack.json")
+            return read(legacy)?.also {
+                val target = File(directory(context), "${it.id}.json")
+                if (!target.exists()) save(target, legacy.readBytes())
+            } ?: fallback()
+        }
+        @Synchronized fun checkStage(context: Context, profile: CharacterPack) {
+            recoverImports(context)
+            val persisted = read(File(directory(context), "${profile.id}.json"))
+            require(persisted == null || persisted.stage == profile.stage) { "角色阶段已变化，请重新选择角色后发送" }
         }
 
-        fun import(context: Context, uri: Uri) {
+        @Synchronized fun import(context: Context, uri: Uri) {
+            recoverImports(context)
             var data: ByteArray? = null
             context.contentResolver.openInputStream(uri)!!.use { input ->
                 ZipInputStream(input).use { zip ->
@@ -93,9 +159,17 @@ class CharacterPack(val json: JSONObject) {
             require(json.getString("system_prompt").length <= 40_000)
             val pack = CharacterPack(json)
             pack.speechText("読音テスト") // Validate regular expressions before replacing an existing profile.
-            val file = File(context.filesDir, "character-pack.next")
-            file.writeBytes(bytes)
-            check(file.renameTo(File(context.filesDir, "character-pack.json"))) { "无法保存角色设定" }
+            val oldPacks = available(context)
+            for (old in oldPacks) {
+                val file = File(directory(context), "${old.id}.json")
+                if (!file.exists()) save(file, old.json.toString().toByteArray(Charsets.UTF_8))
+            }
+            val changedStage = oldPacks.any { it.id == pack.id && it.stage != pack.stage }
+            if (changedStage) save(File(context.filesDir, "character-import.json"),
+                JSONObject().put("id", pack.id).put("sha256", hash(bytes)).toString().toByteArray(Charsets.UTF_8))
+            save(File(directory(context), "${pack.id}.json"), bytes)
+            recoverImports(context)
+            activate(context, pack.id)
         }
     }
 }

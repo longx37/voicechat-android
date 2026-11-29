@@ -25,7 +25,10 @@ data class ChatState(val name: String = "角色", val stage: String = "", val me
     val model: String = "未设置API", val models: List<String> = emptyList(), val loadingModels: Boolean = false,
     val autoSpeak: Boolean = true, val steps: Int = 40, val catalogProvider: ApiProvider? = null,
     val backgroundRevision: Long = 0, val dataRevision: Long = 0,
-    val backupPreview: String? = null, val hasRestorePoint: Boolean = false, val notesText: String = "")
+    val backupPreview: String? = null, val hasRestorePoint: Boolean = false, val notesText: String = "",
+    val characterId: String = "", val characters: List<CharacterPack.Info> = emptyList(),
+    val voices: List<ModelPacks.Pack> = emptyList(), val voiceId: String = "",
+    val partialJa: String = "", val partialZh: String = "", val resourcesLoading: Boolean = true)
 
 class ChatViewModel @JvmOverloads constructor(
     application: Application,
@@ -47,8 +50,19 @@ class ChatViewModel @JvmOverloads constructor(
     private var network: Job? = null
     private var disposed = false
     private var maintenance: Job? = null
+    private var resourceRefresh: Job? = null
     private var pendingBackup: ChatBackup.Document? = null
     init {
+        CharacterPack.activate(context, profile.id)
+        ModelPacks.activateCharacter(context, profile.id, migrate = true)
+        refresh()
+        refreshResources()
+        viewModelScope.launch {
+            conversations.preview.collect { preview ->
+                val text = preview?.takeIf { it.character == profile.id }?.text ?: ReplyPreview()
+                mutable.update { it.copy(partialJa = text.ja, partialZh = text.zh) }
+            }
+        }
         viewModelScope.launch { conversations.revision.collect { refresh() } }
         viewModelScope.launch {
             var previousReady = speechTasks.state.value.filter { it.status == VoiceJobStatus.READY }.map { it.id to it.output }.toSet()
@@ -84,16 +98,55 @@ class ChatViewModel @JvmOverloads constructor(
         mutable.update { it.copy(autoSpeak = autoSpeak, steps = steps) }
         preferences.edit().putBoolean("auto-speak", autoSpeak).putInt("steps", steps).apply()
     }
-    fun importCharacter(uri: Uri) {
-        if (state.value.busy || state.value.voiceBusy) return
-        viewModelScope.launch {
+    fun importCharacter(uri: Uri) = maintain("正在导入角色设定…") {
+        conversations.exclusive {
+            CharacterPack.import(context, uri)
+            changeCharacter(CharacterPack.load(context))
+        }
+        "角色设定已导入，原角色包已保留"
+    }
+    fun selectCharacter(id: String) = maintain("正在切换角色…") {
+        CharacterPack.activate(context, id)
+        changeCharacter(CharacterPack.load(context))
+        "角色已切换；聊天与记忆按角色保存"
+    }
+    private suspend fun changeCharacter(next: CharacterPack) {
+        val changed = profile.id != next.id || profile.stage != next.stage
+        preferences.edit().putString("draft:${profile.id}", state.value.draft).commit()
+        if (profile.id != next.id) {
+            val draft = preferences.getString("draft:${next.id}", "").orEmpty()
+            preferences.edit().putString("draft", draft).commit()
+            mutable.update { it.copy(draft = draft) }
+        }
+        profile = next
+        ModelPacks.activateCharacter(context, next.id)
+        if (changed) withContext(Dispatchers.Main) { speechTasks.player.stop() }
+        pendingBackup = null
+        mutable.update { it.copy(backupPreview = null, dataRevision = it.dataRevision + 1) }
+    }
+    fun selectVoice(id: String) = maintain("正在选择声音…") {
+        ModelPacks.select(context, profile.id, id)
+        "声音已绑定当前角色；已排队任务继续使用原声音"
+    }
+    fun renameVoice(id: String, name: String) = maintain("正在保存声音名称…") {
+        ModelPacks.rename(context, id, name)
+        "声音名称已保存"
+    }
+    fun refreshResources() {
+        if (disposed) return
+        resourceRefresh?.cancel()
+        mutable.update { it.copy(resourcesLoading = true) }
+        val id = profile.id
+        resourceRefresh = viewModelScope.launch {
             try {
-                val next = withContext(Dispatchers.IO) { CharacterPack.import(context, uri); CharacterPack.load(context) }
-                if (profile.id == next.id && profile.stage != next.stage) database.resetMemory(next.id)
-                profile = next
-                refresh()
-                mutable.update { it.copy(name = next.name, stage = next.stage, status = "角色设定已导入") }
-            } catch (e: Exception) { mutable.update { it.copy(status = e.message ?: "角色导入失败") } }
+                val snapshot = withContext(Dispatchers.IO) {
+                    Triple(CharacterPack.catalog(context), ModelPacks.available(context), ModelPacks.selected(context))
+                }
+                if (!disposed && profile.id == id) mutable.update {
+                    it.copy(characters = snapshot.first, voices = snapshot.second, voiceId = snapshot.third, resourcesLoading = false)
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) { if (!disposed && profile.id == id) mutable.update { it.copy(resourcesLoading = false, status = error.message ?: "资源目录读取失败，请重新导入对应资源") } }
         }
     }
     fun notes() = state.value.notesText
@@ -148,11 +201,12 @@ class ChatViewModel @JvmOverloads constructor(
                 val result = withContext(Dispatchers.IO) { action() }
                 refresh(); mutable.update { it.copy(status = result) }
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (error: Exception) { mutable.update { it.copy(status = error.message ?: "备份操作失败") } }
+            catch (error: Exception) { mutable.update { it.copy(status = error.message ?: "操作失败") } }
             finally {
                 maintenance = null
                 mutable.update { it.copy(busy = false, hasRestorePoint = ChatBackup.restorePoint(context).isFile) }
                 refresh()
+                refreshResources()
             }
         }
     }
@@ -160,7 +214,8 @@ class ChatViewModel @JvmOverloads constructor(
     fun resetMemory() { if (state.value.busy) return; database.resetMemory(profile.id); mutable.update { it.copy(status = "自动记忆已清除；聊天记录保留，旧对话不再自动带入") } }
     private fun refresh() {
         if (!disposed && !(state.value.busy && maintenance != null)) mutable.update {
-            it.copy(messages = database.messages(profile.id), notesText = database.memory(profile.id).getString("notes"))
+            it.copy(name = profile.name, stage = profile.stage, characterId = profile.id,
+                messages = database.messages(profile.id), notesText = database.memory(profile.id).getString("notes"))
         }
     }
     fun send() { requestTurn(null) }
@@ -211,6 +266,7 @@ class ChatViewModel @JvmOverloads constructor(
         // Leaving a screen must not cancel a foreground-service-owned speech job.
         disposed = true
         maintenance?.cancel()
+        resourceRefresh?.cancel()
         network?.cancel()
         database.close()
         super.onCleared()

@@ -22,6 +22,17 @@ class TaskSafetyTest {
     private val opened = ArrayList<VoiceJobs>()
     private fun jobs() = VoiceJobs(app).also(opened::add)
     private fun request() = VoiceRequest("fixture", VoiceJobKind.TEXT, "hello", "hello", autoplay = false)
+    @Test fun finishingADifferentCharactersTaskDoesNotAutoplayInTheCurrentConversation() = runBlocking {
+        app.getSharedPreferences("resources", 0).edit().putString("character", "second").commit()
+        val tasks = SpeechTasks(app, renderer = { _, _, _ -> sampleSpeech() }, launchService = {},
+            dispatcher = Dispatchers.Unconfined, modelIdentity = { "fixture" }, isVisible = { true })
+        try {
+            val job = tasks.submit(VoiceRequest("other-role", VoiceJobKind.CHAT, "hello", "hello", character = "first", modelSignature = "fixture"), false)
+            tasks.processQueue()
+            assertEquals(VoiceJobStatus.READY, tasks.store.get(job.id)?.status)
+            assertEquals(0L, tasks.player.startCount)
+        } finally { tasks.store.close(); app.getSharedPreferences("resources", 0).edit().clear().commit() }
+    }
     @After fun cleanup() {
         opened.forEach { it.close() }
         app.deleteDatabase("voice-jobs.sqlite3")

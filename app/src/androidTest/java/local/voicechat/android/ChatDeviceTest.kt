@@ -13,6 +13,26 @@ import java.io.File
 
 @RunWith(AndroidJUnit4::class)
 class ChatDeviceTest {
+    @Test fun checksReplyVarietyWithTheSelectedApiWithoutSavingChat() = runBlocking {
+        org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("live_api") == "true")
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val pack = CharacterPack.load(context)
+        val config = ApiSettings(context).load()
+        val now = System.currentTimeMillis()
+        val query = "我刚看完一本书，想和你聊聊里面的故事，你想先听哪一部分？"
+        val history = listOf(
+            ChatMessage(1, "user", "你好", "", null, "", now - 60_000),
+            ChatMessage(2, "assistant", "お茶を淹れるね。", "我去泡茶。", null, "", now - 50_000),
+            ChatMessage(3, "user", "今天有点累", "", null, "", now - 40_000),
+            ChatMessage(4, "assistant", "温かいお茶を用意するね。", "我去准备热茶。", null, "", now - 30_000),
+            ChatMessage(5, "user", query, "", null, "", now))
+        val result = ChatApi().reply(config, pack.context(query) + "\n" + REPLY_RULES + "\n" + ReplyContext.variety(query, history), history)
+        val text = result.reply.ja + result.reply.zh
+        assertFalse("Unsolicited repeated tea offer", Regex("茶.{0,12}(淹|用意|飲)|(?:泡|倒|端|准备|淹).{0,8}茶").containsMatchIn(text))
+        assertTrue("Reply should address the current topic", Regex("本|読|书|故事").containsMatchIn(text))
+        instrumentation.sendStatus(2, android.os.Bundle().apply { putString("selftest_live_style", "one request; bilingual reply; current topic addressed; no repeated offer; not saved") })
+    }
     @Test fun importsPrivateSetupAndOptionallyChecksLiveApi() = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext

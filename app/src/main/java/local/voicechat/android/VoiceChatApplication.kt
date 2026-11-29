@@ -15,6 +15,7 @@ class VoiceChatApplication : Application() {
     private var visibleActivities = 0
     override fun onCreate() {
         super.onCreate()
+        java.io.File(cacheDir, "speech-preview").deleteRecursively()
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityStarted(activity: Activity) { visibleActivities++; isVisible = true }
             override fun onActivityStopped(activity: Activity) { visibleActivities = maxOf(0, visibleActivities - 1); isVisible = visibleActivities > 0 }

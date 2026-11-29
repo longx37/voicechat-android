@@ -16,7 +16,8 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 class ChatApi(private val client: OkHttpClient = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS)
-    .readTimeout(300, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build()) {
+    .readTimeout(300, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build(),
+    private val onPreview: (ReplyPreview) -> Unit = {}) {
     data class Result(val reply: ChatReply, val model: String)
     private suspend fun <T> execute(request: Request, parse: (Response) -> T): T = suspendCancellableCoroutine { continuation ->
         val call = client.newCall(request)
@@ -106,6 +107,7 @@ class ChatApi(private val client: OkHttpClient = OkHttpClient.Builder().connectT
                     val delta = choice.optJSONObject("delta") ?: choice.optJSONObject("message")
                     (delta?.opt("content") as? String)?.let(text::append)
                     require(text.length <= 100_000) { "AI回复过长" }
+                    onPreview(ReplyPreview.parse(text.toString()))
                     val finish = choice.opt("finish_reason") as? String
                     if (finish == "stop") completed = true
                     else require(finish.isNullOrEmpty()) { "AI回复被截断或过滤，请重试" }

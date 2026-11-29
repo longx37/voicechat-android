@@ -25,6 +25,31 @@ class ConversationEngineTest {
     }
     @After fun clean() { app.deleteDatabase("chat.sqlite3") }
 
+    @Test fun cancellingAStreamingReplyClearsPreviewWithoutSavingAPartialAssistant() = runBlocking {
+        okhttp3.mockwebserver.MockWebServer().use { server ->
+            fun event(text: String, finish: Boolean) = "data: " + JSONObject().put("choices", org.json.JSONArray().put(
+                JSONObject().put("index", 0).put("delta", JSONObject().put("content", text))
+                    .put("finish_reason", if (finish) "stop" else JSONObject.NULL))) + "\n\n"
+            val first = event("{\"ja\":\"hello", false)
+            server.enqueue(okhttp3.mockwebserver.MockResponse().setHeader("Content-Type", "text/event-stream")
+                .setBody(first).setHeader("Content-Length", first.toByteArray().size + 1000))
+            val engine = ConversationEngine(app)
+            val previewed = CompletableDeferred<Unit>()
+            val observer = launch(Dispatchers.Unconfined) { engine.preview.collect { if (it?.text?.ja == "hello") previewed.complete(Unit) } }
+            val request = launch(Dispatchers.Default) {
+                engine.send(profile, ApiConfig(ApiProvider.CUSTOM, server.url("/").toString(), "test-token", "example"), "hello")
+            }
+            try {
+                withTimeout(10_000) { previewed.await() }
+                assertEquals(Delivery.PENDING, read { it.messages(profile.id).single().delivery })
+                request.cancelAndJoin()
+                assertNull(engine.preview.value)
+                assertEquals(Delivery.CANCELLED, read { it.messages(profile.id).single().delivery })
+                assertEquals(1, server.requestCount)
+            } finally { request.cancelAndJoin(); observer.cancelAndJoin() }
+        }
+    }
+
     @Test fun explicitRetryKeepsOneUserMessageAndCompletedRetryDoesNotCallApiAgain() = runBlocking {
         var calls = 0
         val engine = ConversationEngine(app, { _, _, _ -> if (++calls == 1) error("network unavailable") else answer() }, Dispatchers.Unconfined)

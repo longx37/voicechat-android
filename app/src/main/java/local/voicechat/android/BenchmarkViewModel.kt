@@ -111,7 +111,13 @@ class BenchmarkViewModel @JvmOverloads constructor(
         runCatching { tasks.player.play(file) }.onFailure { mutableState.update { it.copy(status = "音频播放失败") } }
     }
     fun refreshResults() {
-        mutableState.update { it.copy(result = lastManual(tasks.state.value)?.let(tasks::file) ?: BenchmarkEngine.lastResult(context)) }
+        val voice = ModelPacks.voiceReady(context); val benchmark = BenchmarkEngine.ready(context)
+        mutableState.update {
+            val freeText = if (voice && benchmark) it.freeText else voice
+            it.copy(result = lastManual(tasks.state.value)?.let(tasks::file) ?: BenchmarkEngine.lastResult(context),
+                freeText = freeText, voiceAvailable = voice, benchmarkAvailable = benchmark,
+                ready = if (freeText) voice else benchmark)
+        }
     }
     fun exportResult(): File = VoiceResults.archive(context, requireNotNull(state.value.result) { "没有可导出的语音" })
     override fun onCleared() { importJob?.cancel(); super.onCleared() }

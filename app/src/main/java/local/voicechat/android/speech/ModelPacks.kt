@@ -14,7 +14,52 @@ import java.util.zip.ZipInputStream
 import kotlin.coroutines.coroutineContext
 
 object ModelPacks {
-    fun voice(context: Context) = File(context.filesDir, "voice")
+    data class Pack(val id: String, val name: String, val bytes: Long, val format: String)
+    private fun prefs(context: Context) = context.getSharedPreferences("resources", 0)
+    private fun legacy(context: Context) = File(context.filesDir, "voice")
+    private fun directory(context: Context) = File(context.filesDir, "voice-packs").apply { mkdirs() }
+    private fun identity(file: File) = runCatching { File(file, "manifest.json").takeIf { it.isFile && it.length() in 1..1_000_000 }?.let { GenerationCheckpoint.hash(it.readText()) }.orEmpty() }.getOrDefault("")
+    fun resolve(context: Context, signature: String): File {
+        require(Regex("[a-f0-9]{64}").matches(signature)) { "声音版本无效" }
+        val old = legacy(context)
+        val pack = if (identity(old) == signature) old else File(directory(context), signature)
+        require(File(pack, "verified.ok").isFile && identity(pack) == signature) { "任务绑定的声音包已不存在，请恢复该声音包" }
+        JSONObject(File(pack, "manifest.json").readText())
+        return pack
+    }
+    fun voice(context: Context): File {
+        val selected = prefs(context).getString("voice", null) ?: return legacy(context)
+        return runCatching { resolve(context, selected) }.getOrElse { File(context.filesDir, "voice-unselected") }
+    }
+    fun available(context: Context): List<Pack> = (listOf(legacy(context)) + directory(context).listFiles().orEmpty().toList())
+        .filter { File(it, "verified.ok").isFile && identity(it).isNotBlank() }.distinctBy(::identity).mapNotNull { folder -> runCatching {
+            val manifest = JSONObject(File(folder, "manifest.json").readText()); val id = identity(folder)
+            val label = runCatching { File(folder, "package-info.json").takeIf { it.isFile && it.length() <= 4096 }?.let { JSONObject(it.readText()).optString("name") } }.getOrNull()
+            Pack(id, label?.takeIf { it.isNotBlank() } ?: "声音 ${id.take(6)}", folder.walkTopDown().filter(File::isFile).sumOf(File::length),
+                "Small RF · 格式${manifest.optInt("schema", 2)}")
+        }.getOrNull() }
+    fun selected(context: Context) = identity(voice(context))
+    fun select(context: Context, character: String, id: String) {
+        resolve(context, id)
+        check(prefs(context).edit().putString("voice", id).putString("voice-for:$character", id).putBoolean("voice-binding-migrated", true).commit()) { "无法保存声音选择" }
+    }
+    fun rename(context: Context, id: String, name: String) {
+        val label = name.trim(); require(label.length in 1..80) { "声音名称需为1～80个字符" }
+        val file = android.util.AtomicFile(File(resolve(context, id), "package-info.json"))
+        val stream = file.startWrite()
+        try { stream.write(JSONObject().put("name", label).toString().toByteArray(Charsets.UTF_8)); file.finishWrite(stream) }
+        catch (error: Throwable) { file.failWrite(stream); throw error }
+    }
+    fun activateCharacter(context: Context, character: String, migrate: Boolean = false) {
+        val preferences = prefs(context)
+        val bound = preferences.getString("voice-for:$character", null)
+        val legacy = if (bound == null && migrate && !preferences.getBoolean("voice-binding-migrated", false))
+            selected(context).takeIf { runCatching { resolve(context, it) }.isSuccess } else null
+        val edit = preferences.edit().putString("voice", bound ?: legacy ?: "none")
+        if (legacy != null) edit.putString("voice-for:$character", legacy)
+        if (migrate) edit.putBoolean("voice-binding-migrated", true)
+        check(edit.commit()) { "无法保存角色声音绑定" }
+    }
     fun voiceReady(context: Context) = File(voice(context), "verified.ok").isFile &&
         File(voice(context), "manifest.json").isFile
 
@@ -40,6 +85,7 @@ object ModelPacks {
                             val count = zip.read(buffer)
                             if (count < 0) break
                             coroutineContext.ensureActive()
+                            require(staging.usableSpace > count + 64L * 1024 * 1024) { "存储空间不足，请先清理空间" }
                             total += count
                             require(total <= 6L * 1024 * 1024 * 1024) { "测试包过大" }
                             output.write(buffer, 0, count)
@@ -52,6 +98,7 @@ object ModelPacks {
             val manifest = JSONObject(manifestFile.readText())
             val kind = manifest.getString("kind")
             require(kind in setOf("fixed_sentence_benchmark", "free_text_tts")) { "不支持的语音包类型" }
+            if (kind == "free_text_tts") require(manifest.getInt("schema") == 2) { "声音包导出格式不兼容" }
             val files = manifest.getJSONObject("files")
             val required = if (kind == "free_text_tts") listOf("frontend.onnx", "denoiser.onnx", "decoder.onnx",
                 "tokenizer.json", "tokenizer-meta.json") else listOf("denoiser.onnx", "decoder.onnx", "noise.bin")
@@ -78,6 +125,19 @@ object ModelPacks {
             }
             File(staging, "verified.ok").writeText("SHA-256 verified")
             coroutineContext.ensureActive()
+            if (kind == "free_text_tts") {
+                val id = identity(staging)
+                val name = runCatching {
+                    context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                        if (it.moveToFirst()) it.getString(0) else null
+                    }
+                }.getOrNull()?.take(120) ?: "声音 ${id.take(6)}"
+                File(staging, "package-info.json").writeText(JSONObject().put("name", name).toString())
+                val target = File(directory(context), id)
+                if (runCatching { resolve(context, id) }.isFailure) check(staging.renameTo(target)) { "无法保存声音包" }
+                select(context, prefs(context).getString("character", "default")!!, id)
+                return@withContext
+            }
             val target = if (kind == "free_text_tts") voice(context) else BenchmarkEngine.pack(context)
             val backup = File(context.filesDir, "${target.name}-previous")
             SpeechExecution.mutex.withLock {

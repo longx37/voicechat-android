@@ -32,6 +32,7 @@ class SpeechTasks(
         val pack = if (kind == VoiceJobKind.BENCHMARK) BenchmarkEngine.pack(context) else ModelPacks.voice(context)
         File(pack, "manifest.json").takeIf { it.isFile }?.let { GenerationCheckpoint.hash(it.readText()) }.orEmpty()
     },
+    private val isVisible: () -> Boolean = { (context.applicationContext as? VoiceChatApplication)?.isVisible == true },
 ) {
     private val context = context.applicationContext
     val store = VoiceJobs(this.context)
@@ -42,6 +43,7 @@ class SpeechTasks(
     @Volatile private var active: Deferred<VoiceEngine.Speech>? = null
 
     fun submit(request: VoiceRequest, reuseReady: Boolean = request.kind == VoiceJobKind.CHAT): VoiceJob {
+        if (renderer == null && request.kind != VoiceJobKind.BENCHMARK) require(ModelPacks.voiceReady(context)) { "请先为当前角色选择声音包" }
         val bound = if (request.modelSignature.isBlank()) request.copy(modelSignature = modelIdentity(request.kind)) else request
         val job = store.enqueue(bound, reuseReady) { File(context.filesDir, it).isFile }
         refresh()
@@ -67,6 +69,8 @@ class SpeechTasks(
     fun retry(id: String) { store.retry(id); refresh(); resumePending() }
     fun file(job: VoiceJob): File? = job.output?.let { File(context.filesDir, it) }?.takeIf { it.isFile }
     fun play(job: VoiceJob) { file(job)?.let(player::play) }
+    private fun canAutoplay(job: VoiceJob): Boolean = job.request.autoplay && isVisible() &&
+        (job.request.kind != VoiceJobKind.CHAT || context.getSharedPreferences("resources", 0).getString("character", "default") == job.request.character)
     fun reconcileCompletedMessages() {
         val ready = store.all().filter { it.status == VoiceJobStatus.READY && it.request.messageId != null && file(it) != null }
         if (ready.isEmpty()) return
@@ -80,6 +84,12 @@ class SpeechTasks(
                 currentCoroutineContext().ensureActive()
                 val job = store.unfinished().firstOrNull() ?: break
                 val work = workDirectory(job.id)
+                var partialPlayback = false
+                val renderStarted = android.os.SystemClock.elapsedRealtime()
+                var firstPlaybackMs: Long? = null
+                var streamedParts = 0
+                var playbackRevision = player.revision
+                var restoredParts = false
                 try {
                     if (!store.start(job.id)) continue
                     refresh()
@@ -95,7 +105,9 @@ class SpeechTasks(
                                         JSONObject(File(work, "plan.json").readText()).getString("model")
                                     }.getOrElse { throw IllegalArgumentException("旧任务未记录声音包版本，请重新提交这条语音") }
                                 }
-                                require(expectedModel.isEmpty() || expectedModel == modelIdentity(job.request.kind)) {
+                                val available = if (renderer != null || job.request.kind == VoiceJobKind.BENCHMARK) expectedModel == modelIdentity(job.request.kind)
+                                    else runCatching { ModelPacks.resolve(context, expectedModel) }.isSuccess
+                                require(expectedModel.isEmpty() || available) {
                                     "声音包已更换，请恢复原声音包后继续，或重新提交这条语音"
                                 }
                                 val progress: (String) -> Unit = { message ->
@@ -104,7 +116,29 @@ class SpeechTasks(
                                 renderer?.invoke(job.request, checkpoint, progress)
                                     ?: when (job.request.kind) {
                                         VoiceJobKind.BENCHMARK -> BenchmarkEngine.synthesize(context, job.request.steps, progress, checkpoint, expectedModel)
-                                        else -> VoiceEngine.synthesizePersistent(context, job.request.spoken, job.request.steps, progress, checkpoint, expectedModel)
+                                        else -> VoiceEngine.synthesizePersistent(context, job.request.spoken, job.request.steps, progress, checkpoint, expectedModel) { part, index ->
+                                            if (canAutoplay(job) &&
+                                                store.get(job.id)?.status == VoiceJobStatus.RUNNING) {
+                                                val directory = File(context.cacheDir, "speech-preview").apply { mkdirs() }
+                                                val file = File(directory, "${job.id}-$index.wav")
+                                                VoiceResults.writeWave(file, part.samples, part.sampleRate)
+                                                var queued = false
+                                                try {
+                                                    withContext(Dispatchers.Main) {
+                                                        if (store.get(job.id)?.status == VoiceJobStatus.RUNNING && canAutoplay(job) && player.revision == playbackRevision) {
+                                                            if (!partialPlayback) {
+                                                                player.beginQueue(job.id); partialPlayback = true; playbackRevision = player.revision
+                                                            }
+                                                            queued = player.enqueue(job.id, file)
+                                                            if (queued) {
+                                                                streamedParts++
+                                                                if (firstPlaybackMs == null) firstPlaybackMs = android.os.SystemClock.elapsedRealtime() - renderStarted
+                                                            }
+                                                        }
+                                                    }
+                                                } finally { if (!queued) file.delete() }
+                                            }
+                                        }
                                     }
                             }
                             active = rendering
@@ -112,6 +146,9 @@ class SpeechTasks(
                         }
                         currentCoroutineContext().ensureActive()
                         if (store.get(job.id)?.status != VoiceJobStatus.RUNNING) throw CancellationException("已停止")
+                        speech.report.put("streamed_parts", streamedParts)
+                        restoredParts = speech.report.optInt("restored_segments") > 0
+                        firstPlaybackMs?.let { speech.report.put("first_playback_ms", it) }
                         publish(job, speech)
                     }
                     currentCoroutineContext().ensureActive()
@@ -125,16 +162,20 @@ class SpeechTasks(
                     refresh()
                     val finished = store.get(job.id)!!
                     onProgress(finished)
-                    if (job.request.autoplay && (context as? VoiceChatApplication)?.isVisible == true) {
-                        withContext(Dispatchers.Main) { runCatching { play(finished) } }
+                    if (restoredOutput == null && !restoredParts && !partialPlayback && canAutoplay(job)) {
+                        withContext(Dispatchers.Main) {
+                            if (player.revision == playbackRevision && canAutoplay(job)) runCatching { play(finished) }
+                        }
                     }
                 } catch (cancelled: CancellationException) {
+                    if (partialPlayback) withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) { player.cancelQueue(job.id) }
                     if (store.get(job.id)?.status == VoiceJobStatus.RUNNING) {
                         store.status(job.id, VoiceJobStatus.QUEUED, "进度已保存，等待继续")
                     }
                     refresh()
                     if (!currentCoroutineContext().isActiveCompat()) throw cancelled
                 } catch (error: Exception) {
+                    if (partialPlayback) withContext(Dispatchers.Main) { player.cancelQueue(job.id) }
                     store.status(job.id, VoiceJobStatus.FAILED, "生成失败，可重新尝试", error = error.message ?: "语音生成失败")
                     refresh(); onProgress(store.get(job.id)!!)
                 } finally { active = null }

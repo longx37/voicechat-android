@@ -78,8 +78,11 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
                     Column(Modifier.padding(if (landscape) 9.dp else 12.dp).heightIn(max = if (landscape) 105.dp else 220.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(if (landscape) 3.dp else 6.dp)) {
                         Text(state.name, color = MaterialTheme.colorScheme.primary, fontSize = if (landscape) 12.sp else 14.sp, lineHeight = if (landscape) 16.sp else 20.sp)
                         val latest = state.messages.lastOrNull { it.role == "assistant" }
-                        Text(latest?.text ?: "配置API并导入角色设定后，就可以开始聊天。", fontSize = if (landscape) 14.sp else 17.sp, lineHeight = if (landscape) 19.sp else 25.sp)
-                        if (!latest?.translation.isNullOrBlank()) Text(latest!!.translation, color = Color(0xFF897568), fontSize = if (landscape) 11.sp else 13.sp, lineHeight = if (landscape) 16.sp else 20.sp)
+                        val live = state.busy && state.partialJa.isNotBlank()
+                        val ja = if (live) state.partialJa else latest?.text ?: "配置API并导入角色设定后，就可以开始聊天。"
+                        val zh = if (live) state.partialZh else latest?.translation.orEmpty()
+                        Text(ja, fontSize = if (landscape) 14.sp else 17.sp, lineHeight = if (landscape) 19.sp else 25.sp)
+                        if (zh.isNotBlank()) Text(zh, color = Color(0xFF897568), fontSize = if (landscape) 11.sp else 13.sp, lineHeight = if (landscape) 16.sp else 20.sp)
                     }
                 }
                 if (landscape) Column(Modifier.width(98.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -158,11 +161,19 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
 fun ChatSettingsScreen(model: ChatViewModel, onBack: () -> Unit, onVoice: () -> Unit, fullscreen: Boolean, onFullscreen: () -> Unit,
     onFiles: () -> Unit = {}) {
     val state by model.state.collectAsState()
+    LaunchedEffect(Unit) { model.refreshResources() }
     var config by remember { mutableStateOf(model.config()) }
     var modelsMenu by remember { mutableStateOf(false) }
     var notes by remember { mutableStateOf(model.notes()) }
     LaunchedEffect(state.dataRevision, state.notesText) { notes = model.notes() }
     var reset by remember { mutableStateOf(false) }
+    var renamingVoice by rememberSaveable { mutableStateOf("") }
+    var voiceName by rememberSaveable { mutableStateOf("") }
+    if (renamingVoice.isNotEmpty()) AlertDialog(onDismissRequest = { if (!state.busy) renamingVoice = "" },
+        title = { Text("声音名称") },
+        text = { OutlinedTextField(value = voiceName, onValueChange = { voiceName = it.take(80) }, label = { Text("输入方便辨认的名称") }, singleLine = true) },
+        confirmButton = { TextButton(enabled = !state.busy && voiceName.isNotBlank(), onClick = { model.renameVoice(renamingVoice, voiceName); renamingVoice = "" }) { Text("保存") } },
+        dismissButton = { TextButton(enabled = !state.busy, onClick = { renamingVoice = "" }) { Text("取消") } })
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(model::importCharacter) }
     val backgroundPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(model::importBackground) }
     val backupExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri -> uri?.let { model.exportBackup(it) } }
@@ -205,7 +216,22 @@ fun ChatSettingsScreen(model: ChatViewModel, onBack: () -> Unit, onVoice: () -> 
         HorizontalDivider()
         Text("角色与记忆", style = MaterialTheme.typography.titleMedium)
         Text("${state.name} · ${state.stage}")
+        for (character in state.characters) {
+            FilterChip(selected = character.id == state.characterId,
+                enabled = !state.busy, onClick = { model.selectCharacter(character.id) }, label = { Text(character.name) })
+            Text("${character.stage} · ${character.bytes / 1024}KB · ${character.version}", style = MaterialTheme.typography.bodySmall)
+        }
         OutlinedButton(enabled = !state.voiceBusy && !state.busy, onClick = { importer.launch(arrayOf("application/zip", "application/octet-stream")) }) { Text("导入角色设定包") }
+        Text("角色声音", style = MaterialTheme.typography.titleMedium)
+        Text("选择声音后绑定当前角色；切换角色时自动读取其绑定。")
+        if (state.resourcesLoading) Text("正在读取角色与声音…")
+        else if (state.voiceId.isBlank()) Text("当前角色尚未选择声音，可在语音测试页导入声音包。")
+        for (voice in state.voices) {
+            FilterChip(selected = voice.id == state.voiceId, enabled = !state.busy,
+                onClick = { model.selectVoice(voice.id) }, label = { Text(voice.name) })
+            Text("${voice.format} · ${voice.bytes / (1024 * 1024)}MB · ${voice.id.take(8)}", style = MaterialTheme.typography.bodySmall)
+            TextButton(enabled = !state.busy, onClick = { renamingVoice = voice.id; voiceName = voice.name }) { Text("修改声音名称") }
+        }
         OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("本地备注") }, modifier = Modifier.fillMaxWidth(), maxLines = 5)
         TextButton(enabled = !state.busy, onClick = { model.saveNotes(notes) }) { Text("保存备注") }
         OutlinedButton(enabled = !state.busy, onClick = { reset = !reset }) { Text("清除自动记忆") }

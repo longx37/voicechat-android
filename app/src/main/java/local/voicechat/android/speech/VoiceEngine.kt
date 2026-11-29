@@ -36,7 +36,8 @@ object VoiceEngine {
         synthesizePersistent(context, text, steps, progress, null)
 
     suspend fun synthesizePersistent(context: Context, text: String, steps: Int, progress: (String) -> Unit,
-        checkpoint: GenerationCheckpoint?, expectedModel: String = ""): Speech = withContext(Dispatchers.Default) {
+        checkpoint: GenerationCheckpoint?, expectedModel: String = "",
+        onPart: suspend (Speech, Int) -> Unit = { _, _ -> }): Speech = withContext(Dispatchers.Default) {
         require(text.length <= 4000) { "文字过长，请分批输入" }
         val normalized = VoiceTokenizer.normalize(text)
         require(normalized.isNotBlank()) { "请输入要合成的日文" }
@@ -44,20 +45,25 @@ object VoiceEngine {
         SpeechExecution.mutex.withLock {
             val started = SystemClock.elapsedRealtime()
             val initialParts = SpeechChunks.split(normalized).filter { it.isNotBlank() }
-            val signature = GenerationCheckpoint.hash(File(ModelPacks.voice(context), "manifest.json").readText())
+            val directory = if (expectedModel.isBlank()) ModelPacks.voice(context) else ModelPacks.resolve(context, expectedModel)
+            val signature = GenerationCheckpoint.hash(File(directory, "manifest.json").readText())
             require(expectedModel.isEmpty() || signature == expectedModel) { "声音包已更换，请恢复原声音包或重新提交" }
             checkpoint?.open(normalized, steps, signature, initialParts)
             val pending = ArrayDeque(checkpoint?.pending() ?: initialParts)
             val parts = ArrayList(checkpoint?.completed() ?: emptyList<Speech>())
+            val restoredParts = parts.size
+            var firstSegmentMs: Long? = null
             while (pending.isNotEmpty()) {
                 coroutineContext.ensureActive()
                 val piece = pending.removeFirst()
                 try {
-                    val part = synthesizeSegment(context, piece, steps, checkpoint) { message ->
+                    val part = synthesizeSegment(context, directory, piece, steps, checkpoint) { message ->
                         progress("第${parts.size + 1}段：$message")
                     }
                     checkpoint?.complete(part, pending.toList())
                     parts.add(part)
+                    if (firstSegmentMs == null) firstSegmentMs = SystemClock.elapsedRealtime() - started
+                    onPart(part, parts.lastIndex)
                 } catch (_: NeedsSplit) {
                     val smaller = SpeechChunks.halve(piece)
                     for (part in smaller.asReversed()) pending.addFirst(part)
@@ -76,6 +82,7 @@ object VoiceEngine {
                 put("frames", parts.sumOf { it.report.getInt("frames") })
                 put("pause_samples", pause * (parts.size - 1))
                 put("total_ms", SystemClock.elapsedRealtime() - started)
+                put("first_segment_ms", firstSegmentMs ?: 0L); put("restored_segments", restoredParts)
                 put("observed_peak_pss_mb", parts.maxOf { it.report.getDouble("observed_peak_pss_mb") })
                 if (parts.size > 1) put("segments", JSONArray(parts.map { it.report }))
             }
@@ -84,11 +91,10 @@ object VoiceEngine {
         }
     }
 
-    private suspend fun synthesizeSegment(context: Context, text: String, steps: Int, checkpoint: GenerationCheckpoint?, progress: (String) -> Unit): Speech =
+    private suspend fun synthesizeSegment(context: Context, directory: File, text: String, steps: Int, checkpoint: GenerationCheckpoint?, progress: (String) -> Unit): Speech =
         withContext(Dispatchers.Default) {
             require(steps in listOf(8, 40))
-            require(ModelPacks.voiceReady(context)) { "请先导入支持文字输入的语音包" }
-            val directory = ModelPacks.voice(context)
+            require(File(directory, "verified.ok").isFile) { "请先导入支持文字输入的语音包" }
             val spec = JSONObject(File(directory, "manifest.json").readText())
             require(spec.getString("kind") == "free_text_tts" && spec.getInt("schema") == 2)
             require(spec.getString("schedule") == "descending_0.999_to_0")

@@ -70,6 +70,23 @@ class ChatCoreTest {
         }
     }
 
+    @Test fun bilingualPreviewIsEmittedBeforeTheFinalReply() = runBlocking {
+        MockWebServer().use { server ->
+            fun event(content: String, finish: Boolean = false) = "data: " + JSONObject().put("choices", JSONArray().put(
+                JSONObject().put("index", 0).put("delta", JSONObject().put("content", content))
+                    .put("finish_reason", if (finish) "stop" else JSONObject.NULL))) + "\n\n"
+            val stream = event("{\"ja\":\"hel") + event("lo\",\"zh\":\"你好\"}", true) + "data: [DONE]\n\n"
+            server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(stream))
+            val previews = ArrayList<ReplyPreview>()
+            val config = ApiConfig(ApiProvider.CUSTOM, server.url("/").toString(), "test-token", "example")
+            val result = ChatApi(onPreview = previews::add).reply(config, REPLY_RULES, emptyList())
+            assertEquals("hel", previews.first().ja)
+            assertEquals("hello", result.reply.ja)
+            assertEquals("你好", previews.last().zh)
+            assertEquals(1, server.requestCount)
+        }
+    }
+
     @Test fun pronunciationOnlyChangesSpeechCopyAndFiltersFutureScenes() {
         val pack = CharacterPack(JSONObject().put("id", "example").put("stage_label", "相识阶段").put("system_prompt", "当前设定")
             .put("speech_readings", JSONArray().put(JSONObject().put("pattern", "花子").put("reading", "はなこ")))

@@ -24,7 +24,8 @@ class VoiceStorageTest {
     private lateinit var context: Application
     @Before fun setup() { context = ApplicationProvider.getApplicationContext() }
     @After fun cleanup() {
-        for (name in listOf("voice", "benchmark", "results", "results-previous")) File(context.filesDir, name).deleteRecursively()
+        for (name in listOf("voice", "voice-packs", "benchmark", "results", "results-previous")) File(context.filesDir, name).deleteRecursively()
+        context.getSharedPreferences("resources", 0).edit().clear().commit()
     }
 
     @Test fun incompleteNewAudioDoesNotReplaceLastCompleteResult() {
