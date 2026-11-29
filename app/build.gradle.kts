@@ -10,8 +10,8 @@ android {
         applicationId = "local.voicechat.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10
-        versionName = "0.4.5-preview"
+        versionCode = 11
+        versionName = "0.4.6-preview"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += "arm64-v8a" }
     }
@@ -45,4 +45,6 @@ dependencies {
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation(platform("androidx.compose:compose-bom:2024.12.01"))
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
 }

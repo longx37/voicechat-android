@@ -106,7 +106,7 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
             }
             Row(modifier = if (landscape) Modifier.height(IntrinsicSize.Min) else Modifier,
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (landscape) 12.dp else 8.dp)) {
-                if (landscape) Surface(modifier = Modifier.weight(1f).testTag("chat-input"), color = Color(0xFFFFFAF1),
+                if (landscape) Surface(modifier = Modifier.weight(1f).fillMaxHeight().testTag("chat-input"), color = Color(0xFFFFFAF1),
                     shape = MaterialTheme.shapes.medium, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) {
                     BasicTextField(value = state.draft, onValueChange = model::edit, singleLine = true,
                         textStyle = LocalTextStyle.current.copy(fontSize = 12.sp, lineHeight = 16.sp, color = Color(0xFF513E2E)),
@@ -121,7 +121,7 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
                 if (landscape) GameControl(if (canRetry) "↻" else "▷", if (canRetry) "重试回复" else "发送", !state.busy && (canRetry || state.draft.isNotBlank()), Modifier.width(98.dp).fillMaxHeight(), sendAction)
                 else GameIcon(if (canRetry) "↻" else "▷", if (canRetry) "重试回复" else "发送", !state.busy && (canRetry || state.draft.isNotBlank()), sendAction)
             }
-            if (state.status.isNotBlank()) Text(state.status, fontSize = if (landscape) 10.sp else 11.sp, lineHeight = if (landscape) 14.sp else 16.sp, color = Color(0xFF665348), modifier = Modifier.background(Color(0xFFFFFAF1).copy(alpha = .9f)))
+            if (state.status.isNotBlank()) Text(state.status, fontSize = if (landscape) 10.sp else 11.sp, lineHeight = if (landscape) 14.sp else 16.sp, color = Color(0xFF665348))
         }
         if (history) {
             val scroll = rememberLazyListState()
