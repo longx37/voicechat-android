@@ -35,13 +35,20 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.platform.testTag
 
 @Composable
 private fun GameIcon(symbol: String, description: String, enabled: Boolean = true, action: () -> Unit) {
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    GameControl(symbol, description, enabled, Modifier.size(if (landscape) 28.dp else 40.dp), action)
+}
+
+@Composable
+private fun GameControl(symbol: String, description: String, enabled: Boolean = true,
+    modifier: Modifier = Modifier, action: () -> Unit) {
     CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
-    FilledTonalIconButton(onClick = action, enabled = enabled, shape = MaterialTheme.shapes.small, modifier = Modifier.size(if (landscape) 28.dp else 40.dp).semantics { contentDescription = description }) {
-        Text(symbol, fontSize = if (landscape) 16.sp else 20.sp)
+    FilledTonalIconButton(onClick = action, enabled = enabled, shape = MaterialTheme.shapes.small, modifier = modifier.semantics { contentDescription = description }) {
+        Text(symbol, fontSize = 20.sp)
     }
     }
 }
@@ -61,8 +68,10 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
         background?.let { Image(it, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alignment = Alignment.Center) }
         Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
         Column(Modifier.align(Alignment.BottomCenter).padding(if (landscape) 10.dp else 16.dp), verticalArrangement = Arrangement.spacedBy(if (landscape) 4.dp else 8.dp)) {
-            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Surface(color = Color(0xFFFDF5E8).copy(alpha = .94f), shape = MaterialTheme.shapes.large, modifier = Modifier.weight(1f)) {
+            Row(modifier = if (landscape) Modifier.height(IntrinsicSize.Min) else Modifier,
+                verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Surface(color = Color(0xFFFDF5E8).copy(alpha = .94f), shape = MaterialTheme.shapes.large,
+                    modifier = Modifier.weight(1f).then(if (landscape) Modifier.fillMaxHeight() else Modifier).testTag("dialogue-panel")) {
                     Column(Modifier.padding(if (landscape) 9.dp else 12.dp).heightIn(max = if (landscape) 105.dp else 220.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(if (landscape) 3.dp else 6.dp)) {
                         Text(state.name, color = MaterialTheme.colorScheme.primary, fontSize = if (landscape) 12.sp else 14.sp, lineHeight = if (landscape) 16.sp else 20.sp)
                         val latest = state.messages.lastOrNull { it.role == "assistant" }
@@ -70,7 +79,17 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
                         if (!latest?.translation.isNullOrBlank()) Text(latest!!.translation, color = Color(0xFF897568), fontSize = if (landscape) 11.sp else 13.sp, lineHeight = if (landscape) 16.sp else 20.sp)
                     }
                 }
-                Column(verticalArrangement = Arrangement.spacedBy(if (landscape) 4.dp else 8.dp)) {
+                if (landscape) Column(Modifier.width(98.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        GameControl("≡", "历史记录", modifier = Modifier.weight(1f).fillMaxHeight()) { history = true }
+                        GameControl("⚙", "设置", !state.busy, Modifier.weight(1f).fillMaxHeight(), onSettings)
+                    }
+                    Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (state.busy || state.voiceBusy) GameControl("■", "停止生成", modifier = Modifier.weight(1f).fillMaxHeight(), action = model::cancel)
+                        else GameControl("⛶", "切换全屏", modifier = Modifier.weight(1f).fillMaxHeight(), action = onFullscreen)
+                        GameControl("×", "退出", modifier = Modifier.weight(1f).fillMaxHeight(), action = onExit)
+                    }
+                } else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         GameIcon("≡", "历史记录") { history = true }
                         GameIcon("⚙", "设置", !state.busy, onSettings)
@@ -82,8 +101,9 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
                     }
                 }
             }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (landscape) Surface(modifier = Modifier.weight(1f), color = Color(0xFFFFFAF1),
+            Row(modifier = if (landscape) Modifier.height(IntrinsicSize.Min) else Modifier,
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (landscape) 12.dp else 8.dp)) {
+                if (landscape) Surface(modifier = Modifier.weight(1f).testTag("chat-input"), color = Color(0xFFFFFAF1),
                     shape = MaterialTheme.shapes.medium, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) {
                     BasicTextField(value = state.draft, onValueChange = model::edit, singleLine = true,
                         textStyle = LocalTextStyle.current.copy(fontSize = 12.sp, lineHeight = 16.sp, color = Color(0xFF513E2E)),
@@ -95,7 +115,8 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
                     maxLines = if (landscape) 1 else 3, placeholder = { Text("输入中文…", fontSize = if (landscape) 12.sp else 15.sp) }, shape = MaterialTheme.shapes.medium,
                     colors = OutlinedTextFieldDefaults.colors(unfocusedContainerColor = Color(0xFFFFFAF1), focusedContainerColor = Color(0xFFFFFAF1)))
                 }
-                GameIcon("▷", "发送", !state.busy && state.draft.isNotBlank(), model::send)
+                if (landscape) GameControl("▷", "发送", !state.busy && state.draft.isNotBlank(), Modifier.width(98.dp).fillMaxHeight(), model::send)
+                else GameIcon("▷", "发送", !state.busy && state.draft.isNotBlank(), model::send)
             }
             if (state.status.isNotBlank()) Text(state.status, fontSize = if (landscape) 10.sp else 11.sp, lineHeight = if (landscape) 14.sp else 16.sp, color = Color(0xFF665348), modifier = Modifier.background(Color(0xFFFFFAF1).copy(alpha = .9f)))
         }

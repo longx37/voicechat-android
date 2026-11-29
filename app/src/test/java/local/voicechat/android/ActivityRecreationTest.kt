@@ -79,4 +79,29 @@ class ActivityRecreationTest {
             compose.onNodeWithText("播放生成的语音").assertDoesNotExist()
         }
     }
+    @Test
+    @Config(qualifiers = "w900dp-h450dp-land")
+    fun landscapeButtonsAlignWithDialogueAndSendSpansBothColumns() {
+        ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
+            fun checkAlignment() {
+                compose.waitForIdle()
+                val panel = compose.onNodeWithTag("dialogue-panel").fetchSemanticsNode().boundsInRoot
+                val history = compose.onNodeWithContentDescription("历史记录").fetchSemanticsNode().boundsInRoot
+                val settings = compose.onNodeWithContentDescription("设置").fetchSemanticsNode().boundsInRoot
+                val exit = compose.onNodeWithContentDescription("退出").fetchSemanticsNode().boundsInRoot
+                val send = compose.onNodeWithContentDescription("发送").fetchSemanticsNode().boundsInRoot
+                val input = compose.onNodeWithTag("chat-input").fetchSemanticsNode().boundsInRoot
+                assertEquals(panel.top, history.top, 1f)
+                assertEquals(panel.bottom, exit.bottom, 1f)
+                assertEquals(history.left, send.left, 1f)
+                assertEquals(settings.right, send.right, 1f)
+                assertEquals(input.top, send.top, 1f)
+                assertEquals(input.bottom, send.bottom, 1f)
+                assertEquals(panel.right, input.right, 1f)
+            }
+            checkAlignment()
+            scenario.recreate()
+            checkAlignment()
+        }
+    }
 }
