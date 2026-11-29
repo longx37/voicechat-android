@@ -135,7 +135,13 @@ class ChatViewModel @JvmOverloads constructor(
             if (job.status == VoiceJobStatus.READY) speechTasks.play(job)
         } catch (error: Exception) { mutable.update { it.copy(status = error.message ?: "语音任务启动失败") } }
     }
-    fun resumeSpeech() { speechTasks.resumePending(); refresh() }
+    fun resumeSpeech() {
+        speechTasks.resumePending()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { speechTasks.reconcileCompletedMessages() }
+            refresh()
+        }
+    }
     fun cancel() { network?.cancel(); speechTasks.cancelAll() }
     override fun onCleared() {
         // Leaving a screen must not cancel a foreground-service-owned speech job.

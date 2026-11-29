@@ -13,22 +13,24 @@ enum class SpeechBackend(val label: String) { CPU("CPU · 稳定") }
 
 data class VoiceRequest(val key: String, val kind: VoiceJobKind, val text: String, val spoken: String,
     val steps: Int = 40, val character: String = "", val messageId: Long? = null,
-    val backend: SpeechBackend = SpeechBackend.CPU, val autoplay: Boolean = true)
+    val backend: SpeechBackend = SpeechBackend.CPU, val autoplay: Boolean = true, val modelSignature: String = "")
 
 data class VoiceJob(val id: String, val request: VoiceRequest, val status: VoiceJobStatus,
     val progress: String, val output: String?, val created: Long, val updated: Long, val attempts: Int, val error: String)
 
 /** A partial unique index deduplicates requests across screens and service starts. */
-class VoiceJobs(context: Context) : SQLiteOpenHelper(context, "voice-jobs.sqlite3", null, 1) {
+class VoiceJobs(context: Context) : SQLiteOpenHelper(context, "voice-jobs.sqlite3", null, 2) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("""CREATE TABLE jobs(id TEXT PRIMARY KEY,dedup_key TEXT NOT NULL,kind TEXT NOT NULL,
             text TEXT NOT NULL,spoken TEXT NOT NULL,steps INTEGER NOT NULL,character TEXT NOT NULL,
             message_id INTEGER,backend TEXT NOT NULL,autoplay INTEGER NOT NULL,status TEXT NOT NULL,
             progress TEXT NOT NULL,output TEXT,created INTEGER NOT NULL,updated INTEGER NOT NULL,
-            attempts INTEGER NOT NULL DEFAULT 0,error TEXT NOT NULL DEFAULT '')""")
+            attempts INTEGER NOT NULL DEFAULT 0,error TEXT NOT NULL DEFAULT '',model_signature TEXT NOT NULL DEFAULT '')""")
         db.execSQL("CREATE UNIQUE INDEX active_voice_key ON jobs(dedup_key) WHERE status IN ('QUEUED','RUNNING')")
     }
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) db.execSQL("ALTER TABLE jobs ADD COLUMN model_signature TEXT NOT NULL DEFAULT ''")
+    }
 
     private fun row(cursor: Cursor): VoiceJob {
         fun string(name: String) = cursor.getString(cursor.getColumnIndexOrThrow(name))
@@ -36,7 +38,7 @@ class VoiceJobs(context: Context) : SQLiteOpenHelper(context, "voice-jobs.sqlite
         val message = cursor.getColumnIndexOrThrow("message_id")
         val request = VoiceRequest(string("dedup_key"), VoiceJobKind.valueOf(string("kind")), string("text"), string("spoken"),
             number("steps").toInt(), string("character"), if (cursor.isNull(message)) null else cursor.getLong(message),
-            SpeechBackend.valueOf(string("backend")), number("autoplay") != 0L)
+            SpeechBackend.valueOf(string("backend")), number("autoplay") != 0L, string("model_signature"))
         return VoiceJob(string("id"), request, VoiceJobStatus.valueOf(string("status")), string("progress"), string("output"),
             number("created"), number("updated"), number("attempts").toInt(), string("error"))
     }
@@ -73,6 +75,7 @@ class VoiceJobs(context: Context) : SQLiteOpenHelper(context, "voice-jobs.sqlite
                 put("spoken", request.spoken); put("steps", request.steps); put("character", request.character)
                 if (request.messageId != null) put("message_id", request.messageId) else putNull("message_id")
                 put("backend", request.backend.name); put("autoplay", if (request.autoplay) 1 else 0)
+                put("model_signature", request.modelSignature)
                 put("status", VoiceJobStatus.QUEUED.name); put("progress", "等待生成"); put("created", now); put("updated", now)
             })
             writableDatabase.setTransactionSuccessful()
@@ -92,11 +95,16 @@ class VoiceJobs(context: Context) : SQLiteOpenHelper(context, "voice-jobs.sqlite
     fun progress(id: String, message: String) {
         writableDatabase.execSQL("UPDATE jobs SET progress=?,updated=? WHERE id=? AND status='RUNNING'", arrayOf(message, System.currentTimeMillis(), id))
     }
-    fun status(id: String, state: VoiceJobStatus, progress: String, output: String? = null, error: String = "") {
-        writableDatabase.update("jobs", ContentValues().apply {
+    fun status(id: String, state: VoiceJobStatus, progress: String, output: String? = null, error: String = ""): Boolean {
+        val expected = when (state) {
+            VoiceJobStatus.READY, VoiceJobStatus.FAILED -> " AND status='RUNNING'"
+            VoiceJobStatus.QUEUED -> " AND status IN ('RUNNING','FAILED','CANCELLED')"
+            else -> throw IllegalArgumentException("不允许的任务状态转换")
+        }
+        return writableDatabase.update("jobs", ContentValues().apply {
             put("status", state.name); put("progress", progress); put("updated", System.currentTimeMillis()); put("error", error)
             if (output != null) put("output", output)
-        }, "id=?", arrayOf(id))
+        }, "id=?$expected", arrayOf(id)) == 1
     }
     fun cancelAll() { writableDatabase.execSQL("UPDATE jobs SET status='CANCELLED',progress='已停止，进度保留',updated=? WHERE status IN ('QUEUED','RUNNING')", arrayOf(System.currentTimeMillis())) }
     fun detach(path: String) { writableDatabase.execSQL("UPDATE jobs SET output=NULL,status='DELETED',progress='语音文件已删除',updated=? WHERE output=?", arrayOf(System.currentTimeMillis(), path)) }

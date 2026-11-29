@@ -21,7 +21,7 @@ class VoiceAudioFiles(private val context: Context, private val tasks: SpeechTas
             File(context.filesDir, root).listFiles()?.filter { it.isFile && it.extension.equals("wav", true) }?.mapNotNull { file ->
                 val path = "$root/${file.name}"
                 val job = jobs[path]
-                if (root == "audio-library" && tasks.store.get(file.nameWithoutExtension)?.status in setOf(VoiceJobStatus.RUNNING, VoiceJobStatus.QUEUED)) return@mapNotNull null
+                if (root == "audio-library" && tasks.store.get(file.nameWithoutExtension)?.status?.let { it != VoiceJobStatus.READY } == true) return@mapNotNull null
                 val legacy = references[path]
                 val testText = if (root == "results") runCatching { JSONObject(File(file.parentFile, "report.json").readText()).optString("text") }.getOrNull() else null
                 VoiceAudioFile(path, job?.request?.text ?: legacy?.text ?: testText?.takeIf { it.isNotBlank() } ?: "已生成语音",
@@ -46,12 +46,16 @@ class VoiceAudioFiles(private val context: Context, private val tasks: SpeechTas
         try { chat.detachAudio(entry.path) } finally { chat.close() }
         tasks.refresh()
     }
-    suspend fun removeIncomplete(job: VoiceJob) = SpeechExecution.mutex.withLock {
+    suspend fun removeIncomplete(job: VoiceJob) = tasks.withIdleWorker {
         val latest = requireNotNull(tasks.store.get(job.id))
         require(latest.status !in setOf(VoiceJobStatus.RUNNING, VoiceJobStatus.QUEUED)) { "请先停止生成" }
         require(Regex("[a-f0-9-]{36}").matches(job.id))
         val work = File(context.filesDir, "speech-work/${job.id}")
         work.deleteRecursively()
+        val folder = File(context.filesDir, "audio-library")
+        File(folder, "${job.id}.wav").delete()
+        File(folder, "${job.id}.next").delete()
+        AtomicFile(File(folder, "${job.id}.json")).delete()
         tasks.store.remove(job.id)
         tasks.refresh()
     }

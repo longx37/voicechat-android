@@ -28,6 +28,10 @@ class SpeechTasks(
     private val renderer: SpeechRenderer? = null,
     private val launchService: (Context) -> Unit = SpeechService::start,
     private val dispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val modelIdentity: (VoiceJobKind) -> String = { kind ->
+        val pack = if (kind == VoiceJobKind.BENCHMARK) BenchmarkEngine.pack(context) else ModelPacks.voice(context)
+        File(pack, "manifest.json").takeIf { it.isFile }?.let { GenerationCheckpoint.hash(it.readText()) }.orEmpty()
+    },
 ) {
     private val context = context.applicationContext
     val store = VoiceJobs(this.context)
@@ -38,7 +42,8 @@ class SpeechTasks(
     @Volatile private var active: Deferred<VoiceEngine.Speech>? = null
 
     fun submit(request: VoiceRequest, reuseReady: Boolean = request.kind == VoiceJobKind.CHAT): VoiceJob {
-        val job = store.enqueue(request, reuseReady) { File(context.filesDir, it).isFile }
+        val bound = if (request.modelSignature.isBlank()) request.copy(modelSignature = modelIdentity(request.kind)) else request
+        val job = store.enqueue(bound, reuseReady) { File(context.filesDir, it).isFile }
         refresh()
         if (job.status in setOf(VoiceJobStatus.QUEUED, VoiceJobStatus.RUNNING)) resumePending()
         return job
@@ -58,9 +63,16 @@ class SpeechTasks(
         refresh()
     }
     fun refresh() { mutable.value = store.all() }
+    internal suspend fun withIdleWorker(action: () -> Unit) { worker.withLock { action() } }
     fun retry(id: String) { store.retry(id); refresh(); resumePending() }
     fun file(job: VoiceJob): File? = job.output?.let { File(context.filesDir, it) }?.takeIf { it.isFile }
     fun play(job: VoiceJob) { file(job)?.let(player::play) }
+    fun reconcileCompletedMessages() {
+        val ready = store.all().filter { it.status == VoiceJobStatus.READY && it.request.messageId != null && file(it) != null }
+        if (ready.isEmpty()) return
+        val chat = ChatStore(context)
+        try { ready.forEach { chat.attachAudio(it.request.messageId!!, it.output!!) } } finally { chat.close() }
+    }
 
     suspend fun processQueue(onProgress: (VoiceJob) -> Unit = {}) = withContext(dispatcher) {
         worker.withLock {
@@ -77,13 +89,22 @@ class SpeechTasks(
                         val checkpoint = GenerationCheckpoint(work)
                         val speech = supervisorScope {
                             val rendering = async {
+                                if (store.get(job.id)?.status != VoiceJobStatus.RUNNING) throw CancellationException("已停止")
+                                val expectedModel = job.request.modelSignature.ifEmpty {
+                                    if (renderer != null) "" else runCatching {
+                                        JSONObject(File(work, "plan.json").readText()).getString("model")
+                                    }.getOrElse { throw IllegalArgumentException("旧任务未记录声音包版本，请重新提交这条语音") }
+                                }
+                                require(expectedModel.isEmpty() || expectedModel == modelIdentity(job.request.kind)) {
+                                    "声音包已更换，请恢复原声音包后继续，或重新提交这条语音"
+                                }
                                 val progress: (String) -> Unit = { message ->
                                     store.progress(job.id, message); refresh(); onProgress(store.get(job.id)!!)
                                 }
                                 renderer?.invoke(job.request, checkpoint, progress)
                                     ?: when (job.request.kind) {
-                                        VoiceJobKind.BENCHMARK -> BenchmarkEngine.synthesize(context, job.request.steps, progress, checkpoint)
-                                        else -> VoiceEngine.synthesizePersistent(context, job.request.spoken, job.request.steps, progress, checkpoint)
+                                        VoiceJobKind.BENCHMARK -> BenchmarkEngine.synthesize(context, job.request.steps, progress, checkpoint, expectedModel)
+                                        else -> VoiceEngine.synthesizePersistent(context, job.request.spoken, job.request.steps, progress, checkpoint, expectedModel)
                                     }
                             }
                             active = rendering
@@ -95,11 +116,11 @@ class SpeechTasks(
                     }
                     currentCoroutineContext().ensureActive()
                     if (store.get(job.id)?.status != VoiceJobStatus.RUNNING) throw CancellationException("已停止")
+                    if (!store.status(job.id, VoiceJobStatus.READY, "语音生成完成", output)) throw CancellationException("已停止")
                     if (job.request.messageId != null) {
                         val chat = ChatStore(context)
                         try { chat.attachAudio(job.request.messageId, output) } finally { chat.close() }
                     }
-                    store.status(job.id, VoiceJobStatus.READY, "语音生成完成", output)
                     work.deleteRecursively()
                     refresh()
                     val finished = store.get(job.id)!!
@@ -130,6 +151,7 @@ class SpeechTasks(
         val temporary = File(folder, "${job.id}.next")
         val output = File(folder, "${job.id}.wav")
         val report = JSONObject(speech.report.toString()).put("task_id", job.id).put("display_text", job.request.text)
+            .put("model_signature", job.request.modelSignature)
             .put("attempts", store.get(job.id)!!.attempts).put("sample_rate", speech.sampleRate)
             .put("audio_seconds", speech.samples.size.toDouble() / speech.sampleRate)
         val metadata = AtomicFile(File(folder, "${job.id}.json"))

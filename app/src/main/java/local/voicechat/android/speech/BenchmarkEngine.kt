@@ -34,11 +34,12 @@ object BenchmarkEngine {
     }
 
     suspend fun synthesize(context: Context, steps: Int, progress: (String) -> Unit,
-        checkpoint: GenerationCheckpoint?): VoiceEngine.Speech = withContext(Dispatchers.Default) {
+        checkpoint: GenerationCheckpoint?, expectedModel: String = ""): VoiceEngine.Speech = withContext(Dispatchers.Default) {
         SpeechExecution.mutex.withLock {
         require(steps in listOf(8, 40))
         require(ready(context)) { "请先完整导入并校验测试包" }
         val directory = pack(context)
+        require(expectedModel.isEmpty() || GenerationCheckpoint.hash(File(directory, "manifest.json").readText()) == expectedModel) { "声音包已更换，请恢复原声音包或重新提交" }
         val spec = JSONObject(File(directory, "manifest.json").readText())
         require(spec.getString("schedule") == "descending_0.999_to_0")
         val shape = spec.getJSONArray("shape").let { a -> LongArray(a.length()) { a.getLong(it) } }

@@ -36,7 +36,7 @@ object VoiceEngine {
         synthesizePersistent(context, text, steps, progress, null)
 
     suspend fun synthesizePersistent(context: Context, text: String, steps: Int, progress: (String) -> Unit,
-        checkpoint: GenerationCheckpoint?): Speech = withContext(Dispatchers.Default) {
+        checkpoint: GenerationCheckpoint?, expectedModel: String = ""): Speech = withContext(Dispatchers.Default) {
         require(text.length <= 4000) { "文字过长，请分批输入" }
         val normalized = VoiceTokenizer.normalize(text)
         require(normalized.isNotBlank()) { "请输入要合成的日文" }
@@ -45,6 +45,7 @@ object VoiceEngine {
             val started = SystemClock.elapsedRealtime()
             val initialParts = SpeechChunks.split(normalized).filter { it.isNotBlank() }
             val signature = GenerationCheckpoint.hash(File(ModelPacks.voice(context), "manifest.json").readText())
+            require(expectedModel.isEmpty() || signature == expectedModel) { "声音包已更换，请恢复原声音包或重新提交" }
             checkpoint?.open(normalized, steps, signature, initialParts)
             val pending = ArrayDeque(checkpoint?.pending() ?: initialParts)
             val parts = ArrayList(checkpoint?.completed() ?: emptyList<Speech>())
