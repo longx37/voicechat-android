@@ -1,6 +1,6 @@
 # VoiceChat Android
 
-Kotlin、Jetpack Compose 与 ONNX Runtime 实现的安卓聊天和本地语音原型。当前开发版为0.5.0-preview，尚未完成跨设备兼容性验证。
+Kotlin、Jetpack Compose 与 ONNX Runtime 实现的安卓聊天和本地语音原型。当前开发版为0.5.1-preview，尚未完成跨设备兼容性验证。
 
 ## 当前功能
 
@@ -13,6 +13,18 @@ Kotlin、Jetpack Compose 与 ONNX Runtime 实现的安卓聊天和本地语音�
 - 设置中的“语音文件”页面可查看时长、大小和对应文字，播放、删除生成文件，以及继续或清理未完成任务。删除语音保留聊天文字，模型包和参考音不在此页面管理。
 
 手机目前使用API Key；桌面版的ChatGPT订阅登录尚未迁移。设置API并不等于能够使用ChatGPT Plus订阅额度。
+
+## 0.5.1语音内存与加载优化
+
+- 自由文本语音关闭ONNX Runtime的CPU内存池，保留4线程CPU和原精度权重。当前声音的三个模型阶段仍可复用，分词器也随声音缓存；切换声音或收到内存回收请求时一起释放。
+- 文字编码结果复制为独立的小张量后立即关闭原结果，避免把编码阶段的临时内存一直保留到解码结束。报告增加分词耗时、缓存策略与内存池配置。
+- 增加相同输入、固定随机种子的原生性能对比，记录模型加载、首次/连续生成、观测PSS、数值误差和实际执行提供程序。没有降低采样步数，也没有量化声音模型。
+
+NNAPI和XNNPACK目前未进入正式生成路径；能注册后端不代表整张图已经加速。实测范围和可复现方式见下方，不能把单个短句结果推广到所有手机或长文本。
+
+本轮同一手机、同一声音包的99帧短句（约3.96秒语音）、8步、固定种子42对比：首次创建模型会话约26.0→24.2秒，连续第二次约20.8→13.4秒，观测PSS约6345→3116MiB。优化前→分阶段实验→最终版的两次声音浮点数据对照均逐字节一致。首次创建会话时系统文件缓存已热，内存数值来自阶段采样；不是重启手机冷读、长文压力或所有设备的保证。
+
+实际扩散图的CPU 4线程中位数约1.39秒，NNAPI约2.22秒，XNNPACK未接管算子且约4.38秒；解码图CPU约4.58秒、NNAPI约24.14秒，因此保留CPU。QNN直连高通GPU需要包含相应提供程序和SDK的Android构建，当前应用的运行库仅提供CPU、NNAPI、XNNPACK；不能据此声称QNN已测试或所有GPU方案均无效。参见[官方移动端指导](https://onnxruntime.ai/docs/tutorials/mobile/)、[XNNPACK配置](https://onnxruntime.ai/docs/execution-providers/Xnnpack-ExecutionProvider.html)、[QNN构建与后端说明](https://onnxruntime.ai/docs/execution-providers/QNN-ExecutionProvider.html)。
 
 ## 0.5.0聊天表达、资源管理与分段播放
 
@@ -85,6 +97,15 @@ python tools/bootstrap_sdk.py
 ```
 
 也可用Android Studio打开工程，按标准流程配置SDK。`local.properties`不入库。
+
+性能辅助程序使用独立样例，只读已导入权重，不调用聊天API、不导出用户录音。先安装主APK与`app-debug-androidTest.apk`，在允许调试的手机上执行：
+
+```powershell
+python tools/measure_speech.py --serial 设备选择符 --mode graphs --stage denoiser
+python tools/measure_speech.py --serial 设备选择符 --mode graphs --stage decoder --candidates cpu4,cpu4_noarena,nnapi
+```
+
+每个候选先运行一次，再记录三次重复的中位数、观测PSS与算子提供程序。`--mode memory`比较内存池/权重预打包配置；`--mode baseline`在旧构建上保存两条固定种子的独立样例，仅保存在手机测试缓存，覆盖安装待比较构建后用`--mode compare`验证声音数据并删除样例。测试时保留应用，不划掉后台。日志仅保存在已忽略的`tools/local/`；不要为测试清除应用数据或替换个人资源。
 
 ## 导出自己的语音包
 

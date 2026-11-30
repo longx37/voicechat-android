@@ -100,12 +100,15 @@ object VoiceEngine {
             require(spec.getString("schedule") == "descending_0.999_to_0")
             val started = SystemClock.elapsedRealtime()
             progress("正在处理文字…")
-            val encoded = VoiceTokenizer.load(directory).encode(text, spec.getInt("max_text_tokens"))
+            val tokenizerStart = SystemClock.elapsedRealtime()
+            val encoded = VoiceRuntime.tokenizer(directory).encode(text, spec.getInt("max_text_tokens"))
+            val tokenizerMs = SystemClock.elapsedRealtime() - tokenizerStart
             coroutineContext.ensureActive()
             val env = OrtEnvironment.getEnvironment()
             var observedPss = Debug.getPss()
             val options = OrtSession.SessionOptions().apply {
                 setIntraOpNumThreads(4); setInterOpNumThreads(1)
+                setCPUArenaAllocator(false)
                 addConfigEntry("session.intra_op.allow_spinning", "0")
             }
             options.use {
@@ -113,14 +116,16 @@ object VoiceEngine {
                 progress("正在编码新文字并预测语音长度…")
                 val conditions = VoiceRuntime.borrow(directory, "frontend.onnx", options).use { frontend ->
                     OnnxTensor.createTensor(env, LongBuffer.wrap(encoded.ids), longArrayOf(1, encoded.ids.size.toLong())).use { ids ->
-                        frontend.run(mapOf("input_ids" to ids))
+                        frontend.run(mapOf("input_ids" to ids)).use { result ->
+                            VoiceConditioning.copy(env, result, spec.getInt("text_kv_count"))
+                        }
                     }
                 }
                 conditions.use {
                     val frontendMs = SystemClock.elapsedRealtime() - frontendStart
                     observedPss = max(observedPss, Debug.getPss())
                     coroutineContext.ensureActive()
-                    val prediction = expm1((conditions[0] as OnnxTensor).floatBuffer.get(0).toDouble())
+                    val prediction = expm1(conditions.duration)
                     require(prediction.isFinite() && prediction > 0) { "语音长度预测无效" }
                     if (prediction > spec.getInt("max_frames") + .5) throw NeedsSplit()
                     val frames = round(prediction).toInt().coerceAtLeast(spec.getInt("min_frames"))
@@ -136,9 +141,7 @@ object VoiceEngine {
                     checkpoint?.saveStep(text, shape, steps, firstStep, seed, x)
                     val scales = spec.getJSONArray("cfg_scales").let { a -> FloatArray(a.length()) { a.getDouble(it).toFloat() } }
                     require(scales.size == 2 && spec.getInt("cfg_batch") == 3)
-                    val kv = (0 until spec.getInt("text_kv_count")).associate {
-                        "text_kv_$it" to (conditions[it + 1] as OnnxTensor)
-                    }
+                    val kv = conditions.inputs
                     val loadStart = SystemClock.elapsedRealtime()
                     progress("正在加载语音生成模型…")
                     var loadMs: Long
@@ -191,6 +194,8 @@ object VoiceEngine {
                         put("scope", spec.getString("scope")); put("adapter_sha256", spec.getString("adapter_sha256"))
                         put("steps", steps); put("resumed_from_step", firstStep); put("threads", 4); put("seed", seed); put("noise_generator", "java.util.Random.nextGaussian")
                         put("text_tokens", encoded.ids.size); put("predicted_frames", prediction); put("frames", frames)
+                        put("tokenizer_load_ms", tokenizerMs); put("model_cache_policy", "bounded_stages_no_cpu_arena")
+                        put("cpu_arena_enabled", false)
                         put("sample_rate", rate); put("frontend_load_and_run_ms", frontendMs); put("load_ms", loadMs)
                         put("diffusion_ms", diffusionMs); put("decoder_load_and_run_ms", decodeMs)
                         put("audio_seconds", audio.size.toDouble() / rate)
