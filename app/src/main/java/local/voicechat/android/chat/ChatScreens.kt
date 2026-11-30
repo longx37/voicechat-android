@@ -7,6 +7,10 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.text.BasicTextField
 import android.graphics.BitmapFactory
 import androidx.compose.ui.graphics.ImageBitmap
@@ -14,6 +18,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import android.content.res.Configuration
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -56,6 +62,16 @@ private fun GameControl(symbol: String, description: String, enabled: Boolean = 
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FullscreenControl(modifier: Modifier, onFullscreen: () -> Unit, onHideUi: () -> Unit) {
+    Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.small,
+        modifier = modifier.semantics { contentDescription = "切换全屏" }
+            .combinedClickable(onClick = onFullscreen, onLongClickLabel = "隐藏界面", onLongClick = onHideUi)) {
+        Box(contentAlignment = Alignment.Center) { Text("⛶", color = MaterialTheme.colorScheme.onSecondaryContainer, fontSize = 20.sp) }
+    }
+}
+
 @Composable
 fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: () -> Unit, onExit: () -> Unit) {
     val state by model.state.collectAsState()
@@ -64,6 +80,14 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
     val sendAction = { if (canRetry) model.retry(failedTurn!!.id) else model.send() }
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val context = LocalContext.current
+    var uiVisible by rememberSaveable { mutableStateOf(true) }
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val hideUi = {
+        focus.clearFocus()
+        keyboard?.hide()
+        uiVisible = false
+    }
     var background by remember { mutableStateOf<ImageBitmap?>(null) }
     var portrait by remember { mutableStateOf<ImageBitmap?>(null) }
     val latestReply = state.messages.lastOrNull { it.role == "assistant" }
@@ -90,23 +114,25 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
         }
     }
     var history by rememberSaveable { mutableStateOf(false) }
+    val openHistory = { focus.clearFocus(); keyboard?.hide(); history = true }
     BackHandler(history) { history = false }
+    BackHandler(!uiVisible) { uiVisible = true }
     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFFF0E3D3), Color(0xFFFFF9ED))))) {
         background?.let { Image(it, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alignment = Alignment.Center) }
         BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
             if (state.portraitEnabled) portrait?.let {
-                val height = maxHeight * if (landscape) 1.22f else 1.28f
+                val height = maxHeight * if (landscape) 1.22f else 1.20f
                 val width = height * (it.width.toFloat() / it.height)
                 Image(it, contentDescription = "角色立绘", contentScale = ContentScale.Fit,
                     modifier = Modifier.align(Alignment.BottomCenter).wrapContentSize(Alignment.BottomCenter, unbounded = true).requiredSize(width, height)
-                        .offset(y = maxHeight * if (landscape) .14f else .20f).testTag("character-portrait"))
+                        .offset(y = maxHeight * if (landscape) .14f else .19f).testTag("character-portrait"))
             }
         }
-        Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+        if (uiVisible && !history) Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
         Column(Modifier.align(Alignment.BottomCenter).padding(if (landscape) 10.dp else 16.dp), verticalArrangement = Arrangement.spacedBy(if (landscape) 4.dp else 8.dp)) {
             Row(modifier = if (landscape) Modifier.height(IntrinsicSize.Min) else Modifier,
                 verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Surface(color = Color(0xFFFDF5E8).copy(alpha = .80f), shape = MaterialTheme.shapes.large,
+                Surface(color = Color(0xFFFDF5E8).copy(alpha = 1 - state.dialogueTransparency / 100f), shape = MaterialTheme.shapes.large,
                     modifier = Modifier.weight(1f).then(if (landscape) Modifier.fillMaxHeight() else Modifier).testTag("dialogue-panel")) {
                     Column(Modifier.padding(if (landscape) 9.dp else 12.dp).heightIn(max = if (landscape) 105.dp else 220.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(if (landscape) 3.dp else 6.dp)) {
                         Text(state.name, color = MaterialTheme.colorScheme.primary, fontSize = if (landscape) 12.sp else 14.sp, lineHeight = if (landscape) 16.sp else 20.sp)
@@ -120,29 +146,29 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
                 }
                 if (landscape) Column(Modifier.width(98.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        GameControl("≡", "历史记录", modifier = Modifier.weight(1f).fillMaxHeight()) { history = true }
+                        GameControl("≡", "历史记录", modifier = Modifier.weight(1f).fillMaxHeight(), action = openHistory)
                         GameControl("⚙", "设置", !state.busy, Modifier.weight(1f).fillMaxHeight(), onSettings)
                     }
                     Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (state.busy || state.voiceBusy) GameControl("■", "停止生成", modifier = Modifier.weight(1f).fillMaxHeight(), action = model::cancel)
-                        else GameControl("⛶", "切换全屏", modifier = Modifier.weight(1f).fillMaxHeight(), action = onFullscreen)
+                        else FullscreenControl(Modifier.weight(1f).fillMaxHeight(), onFullscreen, hideUi)
                         GameControl("×", "退出", modifier = Modifier.weight(1f).fillMaxHeight(), action = onExit)
                     }
                 } else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        GameIcon("≡", "历史记录") { history = true }
+                        GameIcon("≡", "历史记录", action = openHistory)
                         GameIcon("⚙", "设置", !state.busy, onSettings)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (state.busy || state.voiceBusy) GameIcon("■", "停止生成", action = model::cancel)
-                        else GameIcon("⛶", "切换全屏", action = onFullscreen)
+                        else FullscreenControl(Modifier.size(40.dp), onFullscreen, hideUi)
                         GameIcon("×", "退出", action = onExit)
                     }
                 }
             }
             Row(modifier = if (landscape) Modifier.height(IntrinsicSize.Min) else Modifier,
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (landscape) 12.dp else 8.dp)) {
-                if (landscape) Surface(modifier = Modifier.weight(1f).fillMaxHeight().testTag("chat-input"), color = Color(0xFFFFFAF1),
+                if (landscape) Surface(modifier = Modifier.weight(1f).fillMaxHeight().testTag("chat-input"), color = Color(0xFFFFFAF1).copy(alpha = 1 - state.inputTransparency / 100f),
                     shape = MaterialTheme.shapes.medium, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) {
                     BasicTextField(value = state.draft, onValueChange = model::edit, singleLine = true,
                         textStyle = LocalTextStyle.current.copy(fontSize = 12.sp, lineHeight = 16.sp, color = Color(0xFF513E2E)),
@@ -152,7 +178,7 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
                 OutlinedTextField(value = state.draft, onValueChange = model::edit, modifier = Modifier.weight(1f),
                     textStyle = LocalTextStyle.current.copy(fontSize = if (landscape) 12.sp else 15.sp),
                     maxLines = if (landscape) 1 else 3, placeholder = { Text("输入中文…", fontSize = if (landscape) 12.sp else 15.sp) }, shape = MaterialTheme.shapes.medium,
-                    colors = OutlinedTextFieldDefaults.colors(unfocusedContainerColor = Color(0xFFFFFAF1), focusedContainerColor = Color(0xFFFFFAF1)))
+                    colors = OutlinedTextFieldDefaults.colors(unfocusedContainerColor = Color(0xFFFFFAF1).copy(alpha = 1 - state.inputTransparency / 100f), focusedContainerColor = Color(0xFFFFFAF1).copy(alpha = 1 - state.inputTransparency / 100f)))
                 }
                 if (landscape) GameControl(if (canRetry) "↻" else "▷", if (canRetry) "重试回复" else "发送", !state.busy && (canRetry || state.draft.isNotBlank()), Modifier.width(98.dp).fillMaxHeight(), sendAction)
                 else GameIcon(if (canRetry) "↻" else "▷", if (canRetry) "重试回复" else "发送", !state.busy && (canRetry || state.draft.isNotBlank()), sendAction)
@@ -160,10 +186,13 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
             if (state.status.isNotBlank()) Text(state.status, fontSize = if (landscape) 10.sp else 11.sp, lineHeight = if (landscape) 14.sp else 16.sp, color = Color(0xFF665348))
         }
         }
-        if (history) {
+        if (!uiVisible) Box(Modifier.fillMaxSize().testTag("show-ui-overlay")
+            .semantics { contentDescription = "点击屏幕恢复界面" }
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { uiVisible = true })
+        if (history && uiVisible) {
             val scroll = rememberLazyListState()
             LaunchedEffect(state.messages.size) { if (state.messages.isNotEmpty()) scroll.scrollToItem(state.messages.lastIndex) }
-            Column(Modifier.fillMaxSize().background(Color(0xFFFFFAF1).copy(alpha = .75f)).testTag("history-overlay").safeDrawingPadding().padding(20.dp)) {
+            Column(Modifier.fillMaxSize().background(Color(0xFFFFFAF1).copy(alpha = 1 - state.historyTransparency / 100f)).testTag("history-overlay").safeDrawingPadding().padding(20.dp)) {
                 Text("对话记录", style = MaterialTheme.typography.headlineSmall)
                 Spacer(Modifier.height(16.dp))
                 LazyColumn(state = scroll, modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(24.dp)) {
@@ -314,6 +343,11 @@ fun ChatSettingsScreen(model: ChatViewModel, onBack: () -> Unit, onVoice: () -> 
             Text("显示角色立绘", modifier = Modifier.weight(1f))
             Switch(checked = state.portraitEnabled, onCheckedChange = model::portraitEnabled, modifier = Modifier.testTag("portrait-toggle"))
         }
+        Text("面板背景透明度", style = MaterialTheme.typography.titleMedium)
+        Text("0% 完全不透明 · 100% 完全透明；文字和按钮不受影响。", style = MaterialTheme.typography.bodySmall)
+        TransparencyControl("对话框", "dialogue", state.dialogueTransparency) { model.transparency("dialogue", it) }
+        TransparencyControl("输入框", "input", state.inputTransparency) { model.transparency("input", it) }
+        TransparencyControl("聊天记录", "history", state.historyTransparency) { model.transparency("history", it) }
         if (outfits.isNotEmpty()) {
             Text("立绘服装", style = MaterialTheme.typography.titleMedium)
             AppearancePicker("服装", outfits, selectedOutfit) { model.selectOutfit(it); selectedOutfit = it }
@@ -338,6 +372,15 @@ fun ChatSettingsScreen(model: ChatViewModel, onBack: () -> Unit, onVoice: () -> 
         Spacer(Modifier.height(20.dp))
         }
         }
+    }
+}
+
+@Composable
+private fun TransparencyControl(title: String, panel: String, value: Int, change: (Int) -> Unit) {
+    Column {
+        Text("$title：$value%")
+        Slider(value = value.toFloat(), onValueChange = { change(it.toInt()) }, valueRange = 0f..100f, steps = 99,
+            modifier = Modifier.fillMaxWidth().testTag("$panel-transparency-slider"))
     }
 }
 

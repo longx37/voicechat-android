@@ -29,7 +29,8 @@ data class ChatState(val name: String = "角色", val stage: String = "", val me
     val characterId: String = "", val characters: List<CharacterPack.Info> = emptyList(),
     val voices: List<ModelPacks.Pack> = emptyList(), val voiceId: String = "",
     val partialJa: String = "", val partialZh: String = "", val resourcesLoading: Boolean = true,
-    val portraitEnabled: Boolean = true)
+    val portraitEnabled: Boolean = true,
+    val dialogueTransparency: Int = 20, val inputTransparency: Int = 0, val historyTransparency: Int = 25)
 
 class ChatViewModel @JvmOverloads constructor(
     application: Application,
@@ -48,7 +49,10 @@ class ChatViewModel @JvmOverloads constructor(
         model = runCatching { settings.load().model }.getOrDefault("").ifBlank { "未设置API" },
         autoSpeak = preferences.getBoolean("auto-speak", true), steps = preferences.getInt("steps", 40).let { if (it == 8) 8 else 40 },
         hasRestorePoint = ChatBackup.restorePoint(context).isFile, notesText = database.memory(profile.id).getString("notes"),
-        portraitEnabled = preferences.getBoolean("portrait-enabled", true)))
+        portraitEnabled = preferences.getBoolean("portrait-enabled", true),
+        dialogueTransparency = preferences.getInt("transparency:dialogue", 20).coerceIn(0, 100),
+        inputTransparency = preferences.getInt("transparency:input", 0).coerceIn(0, 100),
+        historyTransparency = preferences.getInt("transparency:history", 25).coerceIn(0, 100)))
     val state = mutable.asStateFlow()
     private var network: Job? = null
     private var disposed = false
@@ -172,6 +176,18 @@ class ChatViewModel @JvmOverloads constructor(
     fun portraitEnabled(enabled: Boolean) {
         preferences.edit().putBoolean("portrait-enabled", enabled).apply()
         mutable.update { it.copy(portraitEnabled = enabled) }
+    }
+    fun transparency(panel: String, value: Int) {
+        require(panel in setOf("dialogue", "input", "history"))
+        val percent = value.coerceIn(0, 100)
+        preferences.edit().putInt("transparency:$panel", percent).apply()
+        mutable.update {
+            when (panel) {
+                "dialogue" -> it.copy(dialogueTransparency = percent)
+                "input" -> it.copy(inputTransparency = percent)
+                else -> it.copy(historyTransparency = percent)
+            }
+        }
     }
     fun selectExpression(code: String) {
         SceneArt.selectExpression(context, profile.id, code)

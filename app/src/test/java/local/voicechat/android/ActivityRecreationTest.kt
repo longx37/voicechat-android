@@ -3,6 +3,7 @@ package local.voicechat.android
 import android.app.Application
 import android.content.Intent
 import androidx.compose.ui.test.*
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -31,6 +32,22 @@ class ActivityRecreationTest {
     }
 
     @After fun cleanResult() { File(context.filesDir, "results").deleteRecursively() }
+
+    @Test fun backgroundTransparencyControlsSaveIndependentlyAndSurviveRecreation() {
+        ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
+            compose.onNodeWithContentDescription("设置").performClick()
+            compose.onNodeWithText("显示", useUnmergedTree = true).performClick()
+            val values = listOf("dialogue" to 21, "input" to 43, "history" to 65)
+            for ((panel, percent) in values) compose.onNodeWithTag("$panel-transparency-slider")
+                .performSemanticsAction(SemanticsActions.SetProgress) { it(percent.toFloat()) }
+            scenario.recreate()
+            compose.onNodeWithText("对话框：21%").assertExists()
+            compose.onNodeWithText("输入框：43%").assertExists()
+            compose.onNodeWithText("聊天记录：65%").assertExists()
+            for ((panel, percent) in values)
+                assertEquals(percent, context.getSharedPreferences("chat-ui", 0).getInt("transparency:$panel", -1))
+        }
+    }
 
     @Test fun completedVoiceCanBePlayedAndExportedAfterActivityRecreation() {
         ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java).putExtra("voice_test", true)).use { scenario ->

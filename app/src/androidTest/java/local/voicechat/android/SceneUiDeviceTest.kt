@@ -11,6 +11,28 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class SceneUiDeviceTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+    @Test fun longPressHidesUiAndAScreenTapRestoresItAfterRecreation() {
+        compose.onNodeWithContentDescription("切换全屏").performTouchInput { longClick() }
+        compose.onNodeWithTag("dialogue-panel").assertDoesNotExist()
+        compose.onNode(hasSetTextAction()).assertDoesNotExist()
+        compose.onNodeWithTag("show-ui-overlay").assertExists()
+        compose.activityRule.scenario.recreate()
+        compose.onNodeWithTag("show-ui-overlay").performTouchInput { click(center) }
+        compose.onNodeWithTag("dialogue-panel").assertExists()
+        compose.onNode(hasSetTextAction()).assertExists()
+        compose.onNodeWithContentDescription("切换全屏").performClick()
+        val input = compose.onNode(hasSetTextAction()).fetchSemanticsNode().boundsInRoot
+        compose.onNodeWithContentDescription("历史记录").performClick()
+        compose.onNode(hasSetTextAction()).assertDoesNotExist()
+        compose.onNodeWithContentDescription("切换全屏").assertDoesNotExist()
+        compose.onNodeWithTag("history-overlay").performTouchInput { click(input.center) }
+        compose.onNodeWithTag("history-overlay").assertExists()
+        compose.onNode(hasSetTextAction()).assertDoesNotExist()
+        compose.onNodeWithContentDescription("返回对话").performClick()
+        compose.onNode(hasSetTextAction()).assertExists()
+        compose.onNodeWithTag("dialogue-panel").assertExists()
+        compose.onNodeWithContentDescription("切换全屏").performClick()
+    }
     @Test fun historyCoversTheRootAndSettingsAreSeparated() {
         compose.waitForIdle()
         val root = compose.onRoot().fetchSemanticsNode().boundsInRoot
