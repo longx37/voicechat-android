@@ -54,7 +54,7 @@ class ConversationEngine(context: Context,
                     synchronized(previewLock) {
                         if (previewAttempt == turn.attempt) partial.value = Preview(character.id, value)
                     }
-                }).reply(valid, instructions, timed.messages)
+                }, subscription = ChatGptAuth(context)).reply(valid, instructions, timed.messages)
             currentCoroutineContext().ensureActive()
             val messageId = store.completeTurn(character.id, turn, result, timed.messages)
             runCatching { SceneArt.completed(context, character.id, messageId, turn.text, result.reply.visual) }

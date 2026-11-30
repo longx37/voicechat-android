@@ -1,6 +1,12 @@
 # VoiceChat Android
 
-Kotlin、Jetpack Compose 与 ONNX Runtime 实现的安卓聊天和本地语音原型。当前开发版为0.6.2-preview，尚未完成跨设备兼容性验证。
+Kotlin、Jetpack Compose 与 ONNX Runtime 实现的安卓聊天和本地语音原型。当前开发版为0.6.3-preview，尚未完成跨设备兼容性验证。
+
+## 0.6.3订阅登录
+
+新增独立的ChatGPT订阅提供商，使用官方浏览器OAuth授权、PKCE、state/nonce及签名身份校验，凭据加密保存在Android Keystore保护的本地存储；不复制桌面或Codex凭据。登录后从账号读取可用模型与推理选项，通过Responses流式接口回复，支持自动刷新和退出登录。实际可用模型与额度以账号授权结果为准。其他服务继续使用各自的API Key，切换服务保留本地聊天和记忆。
+
+在设置→API选择“ChatGPT 订阅”，点击登录并在浏览器授权，返回后读取模型列表，选定模型再保存设置。没有登录时不能使用订阅服务；OpenAI API与ChatGPT订阅是两个独立入口。
 
 ## 0.6.2立绘、界面显隐与透明度
 
@@ -24,7 +30,7 @@ Kotlin、Jetpack Compose 与 ONNX Runtime 实现的安卓聊天和本地语音�
 - 本地语音由前台服务执行，界面重建和普通切换后台不会重新提交同一句。每个采样步骤和已完成分段保存断点；进程中断后重新打开应用会继续原任务。模型加载、文字编码及未完成的单个计算步骤仍需重做。
 - 设置中的“语音文件”页面可查看时长、大小和对应文字，播放、删除生成文件，以及继续或清理未完成任务。删除语音保留聊天文字，模型包和参考音不在此页面管理。
 
-手机目前使用API Key；桌面版的ChatGPT订阅登录尚未迁移。设置API并不等于能够使用ChatGPT Plus订阅额度。
+手机分别提供API Key服务和ChatGPT订阅登录入口；订阅服务需要在官方页面完成实际授权，填写OpenAI API Key不会授权订阅额度。
 
 ## 0.6.0场景与设置分页
 
@@ -34,7 +40,7 @@ Kotlin、Jetpack Compose 与 ONNX Runtime 实现的安卓聊天和本地语音�
 - 角色立绘按角色ID绑定，横竖屏按比例适配；根据已完成回复的可选显示字段选择表情，不额外发起AI请求，不改变人设或语音。
 - 源码提供通用启动图标。个人图片可在已忽略的`tools/local/client-res`中覆盖调试版资源；背景与日常立绘由`tools/local/client-assets/scene/catalog.json`提供，格式为`backgrounds`路径数组和`actors`角色ID映射。角色项含`outfits`服装字典（`name`、`category`、`special`、`sprites`），`sprites`使用`姿势-表情`键（例如`1-a`）映射图片路径；可选`expressions`数组提供`code`和`name`。图形路径限定在`scene/`下，资源缺失时仍可聊天。个人游戏素材不随GitHub源码分发。
 
-ChatGPT订阅登录目前仍只在桌面版，安卓尚未迁移；不要把OpenAI API Key当作订阅登录。
+ChatGPT订阅登录见0.6.3；OpenAI API Key入口继续独立保留。
 
 ## 0.5.1语音内存与加载优化
 

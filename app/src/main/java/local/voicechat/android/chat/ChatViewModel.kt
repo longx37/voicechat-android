@@ -2,6 +2,7 @@ package local.voicechat.android.chat
 
 import android.app.Application
 import android.net.Uri
+import android.content.Intent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
@@ -30,7 +31,8 @@ data class ChatState(val name: String = "角色", val stage: String = "", val me
     val voices: List<ModelPacks.Pack> = emptyList(), val voiceId: String = "",
     val partialJa: String = "", val partialZh: String = "", val resourcesLoading: Boolean = true,
     val portraitEnabled: Boolean = true,
-    val dialogueTransparency: Int = 20, val inputTransparency: Int = 0, val historyTransparency: Int = 25)
+    val dialogueTransparency: Int = 20, val inputTransparency: Int = 0, val historyTransparency: Int = 25,
+    val loginBusy: Boolean = false, val subscriptionEmail: String = "")
 
 class ChatViewModel @JvmOverloads constructor(
     application: Application,
@@ -40,7 +42,8 @@ class ChatViewModel @JvmOverloads constructor(
     val sceneSession = System.nanoTime()
     private val context = application.applicationContext
     private val database = ChatStore(context)
-    private val api = ChatApi()
+    private val auth = ChatGptAuth(context)
+    private val api = ChatApi(subscription = auth)
     private val settings = ApiSettings(context)
     private val preferences = context.getSharedPreferences("chat-ui", 0)
     private var profile = CharacterPack.load(context)
@@ -52,9 +55,11 @@ class ChatViewModel @JvmOverloads constructor(
         portraitEnabled = preferences.getBoolean("portrait-enabled", true),
         dialogueTransparency = preferences.getInt("transparency:dialogue", 20).coerceIn(0, 100),
         inputTransparency = preferences.getInt("transparency:input", 0).coerceIn(0, 100),
-        historyTransparency = preferences.getInt("transparency:history", 25).coerceIn(0, 100)))
+        historyTransparency = preferences.getInt("transparency:history", 25).coerceIn(0, 100),
+        subscriptionEmail = runCatching { auth.email() }.getOrDefault("")))
     val state = mutable.asStateFlow()
     private var network: Job? = null
+    private var login: Job? = null
     private var disposed = false
     private var maintenance: Job? = null
     private var resourceRefresh: Job? = null
@@ -83,7 +88,36 @@ class ChatViewModel @JvmOverloads constructor(
             }
         }
     }
-    fun config(provider: ApiProvider? = null) = runCatching { settings.load(provider ?: settings.active()) }.getOrElse { ApiConfig(provider ?: settings.active()) }
+    fun config(provider: ApiProvider? = null) = runCatching { settings.load(provider ?: settings.active()) }.getOrElse { ApiConfig(provider ?: settings.active()) }.let {
+        if (it.provider == ApiProvider.CHATGPT) it.copy(supportedEfforts = auth.efforts(it.model)) else it
+    }
+    fun capabilities(provider: ApiProvider, model: String) = if (provider == ApiProvider.CHATGPT) auth.efforts(model) else emptyList()
+    fun signIn() {
+        if (state.value.loginBusy) return
+        login = viewModelScope.launch {
+            mutable.update { it.copy(loginBusy = true, status = "请在手机浏览器登录并授权订阅额度，完成后返回应用") }
+            try {
+                val email = auth.signIn { url -> withContext(Dispatchers.Main) {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                } }
+                mutable.update { it.copy(subscriptionEmail = email, status = "ChatGPT登录成功，请读取模型列表并保存所选模型") }
+                fetchModels(config(ApiProvider.CHATGPT))
+            } catch (cancelled: CancellationException) { mutable.update { it.copy(status = "登录已取消") }; throw cancelled }
+            catch (_: Exception) { mutable.update { it.copy(status = "ChatGPT登录未完成，请检查网络、订阅授权后重新登录") } }
+            finally { mutable.update { it.copy(loginBusy = false) } }
+        }
+    }
+    fun cancelSignIn() { login?.cancel() }
+    fun signOut() {
+        if (state.value.loginBusy || state.value.busy) return
+        viewModelScope.launch {
+            mutable.update { it.copy(loginBusy = true) }
+            try {
+                val revoked = auth.signOut()
+                mutable.update { it.copy(subscriptionEmail = "", models = emptyList(), status = if (revoked) "ChatGPT已退出登录" else "已在本机退出，远端撤销未确认，可在ChatGPT设置中断开应用") }
+            } finally { mutable.update { it.copy(loginBusy = false) } }
+        }
+    }
     fun edit(text: String) { mutable.update { it.copy(draft = text) }; preferences.edit().putString("draft", text).apply() }
     fun saveConfig(config: ApiConfig) = runCatching {
         settings.save(config)
@@ -301,6 +335,7 @@ class ChatViewModel @JvmOverloads constructor(
         maintenance?.cancel()
         resourceRefresh?.cancel()
         network?.cancel()
+        login?.cancel()
         database.close()
         super.onCleared()
     }

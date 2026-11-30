@@ -279,15 +279,25 @@ fun ChatSettingsScreen(model: ChatViewModel, onBack: () -> Unit, onVoice: () -> 
         for (row in ApiProvider.entries.chunked(2)) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (provider in row) FilterChip(selected = config.provider == provider, onClick = { config = model.config(provider); modelsMenu = false }, label = { Text(provider.label) })
         }
-        OutlinedTextField(value = config.baseUrl, onValueChange = { config = config.copy(baseUrl = it) }, label = { Text("Base URL / API Host") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-        OutlinedTextField(value = config.key, onValueChange = { config = config.copy(key = it) }, label = { Text("API Key") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), singleLine = true)
-        OutlinedTextField(value = config.model, onValueChange = { config = config.copy(model = it, effort = "auto") }, label = { Text("模型ID（可手动填写）") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+        if (config.provider == ApiProvider.CHATGPT) {
+            Text(if (state.subscriptionEmail.isBlank()) "未登录ChatGPT订阅账号" else "已登录：${state.subscriptionEmail}")
+            Text("通过官方浏览器登录并授权订阅额度；与电脑版独立登录，不需要API Key。")
+            if (state.loginBusy) OutlinedButton(onClick = model::cancelSignIn) { Text("取消登录") }
+            else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = model::signIn) { Text(if (state.subscriptionEmail.isBlank()) "登录ChatGPT" else "重新登录") }
+                if (state.subscriptionEmail.isNotBlank()) TextButton(enabled = !state.busy, onClick = model::signOut) { Text("退出ChatGPT登录") }
+            }
+        } else {
+            OutlinedTextField(value = config.baseUrl, onValueChange = { config = config.copy(baseUrl = it) }, label = { Text("Base URL / API Host") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            OutlinedTextField(value = config.key, onValueChange = { config = config.copy(key = it) }, label = { Text("API Key") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), singleLine = true)
+        }
+        OutlinedTextField(value = config.model, onValueChange = { config = config.copy(model = it, effort = "auto", supportedEfforts = model.capabilities(config.provider, it)) }, label = { Text("模型ID（可手动填写）") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedButton(enabled = !state.loadingModels, onClick = { model.fetchModels(config); modelsMenu = true }) { Text(if (state.loadingModels) "读取中…" else "读取模型列表") }
             Box {
                 TextButton(onClick = { modelsMenu = true }) { Text("选择模型") }
                 DropdownMenu(expanded = modelsMenu && !state.loadingModels && state.models.isNotEmpty() && state.catalogProvider == config.provider, onDismissRequest = { modelsMenu = false }, modifier = Modifier.heightIn(max = 280.dp)) {
-                    for (id in state.models) DropdownMenuItem(text = { Text(id) }, onClick = { config = config.copy(model = id, effort = "auto"); modelsMenu = false })
+                    for (id in state.models) DropdownMenuItem(text = { Text(id) }, onClick = { config = config.copy(model = id, effort = "auto", supportedEfforts = model.capabilities(config.provider, id)); modelsMenu = false })
                 }
             }
         }

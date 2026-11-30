@@ -17,7 +17,7 @@ import kotlin.coroutines.resumeWithException
 
 class ChatApi(private val client: OkHttpClient = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS)
     .readTimeout(300, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build(),
-    private val onPreview: (ReplyPreview) -> Unit = {}) {
+    private val onPreview: (ReplyPreview) -> Unit = {}, private val subscription: ChatGptAuth? = null) {
     data class Result(val reply: ChatReply, val model: String)
     private suspend fun <T> execute(request: Request, parse: (Response) -> T): T = suspendCancellableCoroutine { continuation ->
         val call = client.newCall(request)
@@ -54,6 +54,24 @@ class ChatApi(private val client: OkHttpClient = OkHttpClient.Builder().connectT
 
     suspend fun models(value: ApiConfig): List<String> {
         val config = value.validated()
+        if (config.provider == ApiProvider.CHATGPT) {
+            val auth = subscription ?: error("请从应用内使用ChatGPT订阅登录")
+            val token = auth.accessToken()
+            return execute(request(config.copy(key = token), ChatGptAuth.RESOURCE + "/models").get().build()) {
+                val payload = JSONObject(it.body!!.string()).optJSONArray("models") ?: error("账号未返回订阅模型列表")
+                val levels = linkedMapOf<String, List<String>>()
+                for (i in 0 until payload.length()) {
+                    val row = payload.getJSONObject(i)
+                    if (row.optString("visibility") != "list") continue
+                    val id = row.optString("slug"); if (id.isBlank()) continue
+                    val values = row.optJSONArray("supported_reasoning_levels") ?: JSONArray()
+                    levels[id] = (0 until values.length()).mapNotNull { values.optJSONObject(it)?.optString("effort") }
+                }
+                check(levels.isNotEmpty()) { "账号暂未返回可用订阅模型，请核对授权" }
+                auth.capabilities(levels)
+                levels.keys.toList()
+            }
+        }
         val uri = java.net.URI(config.baseUrl)
         if (config.provider == ApiProvider.QWEN && uri.host.endsWith(".maas.aliyuncs.com") &&
             !uri.host.startsWith("trial.") && !uri.host.startsWith("token-plan.")) {
@@ -80,6 +98,7 @@ class ChatApi(private val client: OkHttpClient = OkHttpClient.Builder().connectT
     suspend fun reply(value: ApiConfig, instructions: String, history: List<ChatMessage>): Result {
         val config = value.validated()
         require(config.model.isNotBlank()) { "请先选择或填写模型ID" }
+        if (config.provider == ApiProvider.CHATGPT) return subscriptionReply(config, instructions, history)
         val messages = JSONArray().put(JSONObject().put("role", "system").put("content", instructions))
         for (row in history) {
             val content = if (row.role == "user") "【消息ID:${row.id}】\n${row.text}" else
@@ -129,6 +148,44 @@ class ChatApi(private val client: OkHttpClient = OkHttpClient.Builder().connectT
                 if (payload.isNotEmpty()) event(payload.joinToString("\n"))
             } else event(responseBody.string())
             require(completed) { "API连接提前结束，回复尚未完成，请重试" }
+            Result(ChatReply.parse(text.toString()), model)
+        }
+    }
+
+    private suspend fun subscriptionReply(config: ApiConfig, instructions: String, history: List<ChatMessage>): Result {
+        val auth = subscription ?: error("请先使用ChatGPT订阅登录")
+        val token = auth.accessToken()
+        val input = JSONArray(history.map { row -> JSONObject().put("role", row.role).put("content",
+            if (row.role == "user") "【消息ID:${row.id}】\n${row.text}" else JSONObject().put("ja", row.text).put("zh", row.translation).toString()) })
+        val body = JSONObject().put("model", config.model).put("instructions", instructions).put("input", input).put("store", false).put("stream", true)
+        if (config.effort != "auto") {
+            require(config.effort in auth.efforts(config.model)) { "该订阅模型不支持所选推理强度，请重新读取模型列表" }
+            body.put("reasoning", JSONObject().put("effort", config.effort))
+        }
+        val req = request(config.copy(key = token), ChatGptAuth.RESOURCE + "/responses")
+            .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()
+        return execute(req) { response ->
+            val text = StringBuilder(); var done = false; var model = config.model
+            fun event(payload: String) {
+                if (payload == "[DONE]") return
+                val json = JSONObject(payload)
+                when (json.optString("type")) {
+                    "response.output_text.delta" -> {
+                        text.append(json.optString("delta")); require(text.length <= 100_000) { "回复过长" }
+                        onPreview(ReplyPreview.parse(text.toString()))
+                    }
+                    "response.completed" -> { done = true; model = json.optJSONObject("response")?.optString("model", model) ?: model }
+                    "response.failed", "response.incomplete", "error" -> error("ChatGPT回复未完成，请检查订阅额度或重试")
+                }
+            }
+            val source = requireNotNull(response.body).source(); val lines = ArrayList<String>()
+            while (true) {
+                val line = source.readUtf8Line() ?: break
+                if (line.startsWith("data:")) lines.add(line.substring(5).trimStart())
+                else if (line.isEmpty() && lines.isNotEmpty()) { event(lines.joinToString("\n")); lines.clear(); if (done) break }
+            }
+            if (lines.isNotEmpty()) event(lines.joinToString("\n"))
+            require(done) { "ChatGPT连接提前结束，回复未完成" }
             Result(ChatReply.parse(text.toString()), model)
         }
     }
