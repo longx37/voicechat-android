@@ -69,12 +69,14 @@ class ActivityRecreationTest {
     @Test fun voiceFilesPageDeletesLegacyAudioAndTestPageRefreshesResult() {
         ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java).putExtra("voice_test", true)).use {
             compose.onNodeWithText("‹ 返回设置").performClick()
+            compose.onNodeWithText("语音", useUnmergedTree = true).performClick()
             compose.onNodeWithText("语音文件 · 播放与删除").performScrollTo().performClick()
             compose.onNodeWithText("语音文件").assertExists()
             compose.onNodeWithContentDescription("删除语音").performClick()
             compose.onNodeWithText("删除").performClick()
             compose.waitUntil(5000) { !File(context.filesDir, "results/voice.wav").exists() }
             compose.onNodeWithText("‹ 返回").performClick()
+            compose.onNodeWithText("语音", useUnmergedTree = true).performClick()
             compose.onNodeWithText("语音测试与模型导入").performScrollTo().performClick()
             compose.onNodeWithText("播放生成的语音").assertDoesNotExist()
         }
@@ -108,6 +110,7 @@ class ActivityRecreationTest {
     @Test fun chatBackupControlsRemainReachableAfterSettingsRecreation() {
         ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
             compose.onNodeWithContentDescription("设置").performClick()
+            compose.onNodeWithText("数据", useUnmergedTree = true).performClick()
             compose.onNodeWithText("导出聊天备份").performScrollTo().assertIsEnabled()
             compose.onNodeWithText("导入聊天备份").performScrollTo().assertIsEnabled()
             scenario.recreate()

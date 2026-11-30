@@ -1,0 +1,40 @@
+package local.voicechat.android.chat
+
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28])
+class SceneRulesTest {
+    @Test fun unknownControlFieldsCannotSelectSpecialClothing() {
+        val cue = SceneCue.parse(JSONObject("""{"emotion":"pout","scene":"nude","scene_changed":"true"}"""))
+        assertEquals(SceneCue(), cue)
+        assertEquals("a", SceneRules.expression(cue.emotion))
+    }
+    @Test fun recalledOrNegatedScenesDoNotChangeClothes() {
+        val swimming = SceneCue("happy", "swimming", true)
+        assertNull(SceneRules.currentScene("去年我们去游泳了", swimming))
+        assertNull(SceneRules.currentScene("现在我们不去游泳", swimming))
+        assertNull(SceneRules.currentScene("现在想起去年去游泳的事", swimming))
+        assertNull(SceneRules.currentScene("我们明天打算去游泳", swimming))
+        assertEquals("swimming", SceneRules.currentScene("现在我们到了泳池，准备下水游泳", swimming))
+        assertNull(SceneRules.currentScene("现在去游泳", swimming.copy(changed = false)))
+    }
+    @Test fun winterDoesNotPutIndoorDailyConversationInACoat() {
+        assertEquals("daily_cool", SceneRules.category("daily", 1))
+        assertEquals("coat", SceneRules.category("outdoors", 1))
+        assertEquals("sleepwear", SceneRules.category("sleep", 7))
+        assertEquals("school_warm", SceneRules.category("school", 7))
+    }
+    @Test fun optionalVisualMetadataDoesNotEnterSpokenText() {
+        val reply = ChatReply.parse("""{"ja":"こんにちは。","zh":"你好。","visual":{"emotion":"happy","scene":"home","scene_changed":true}}""")
+        assertEquals("こんにちは。", reply.ja)
+        assertEquals("happy", reply.visual.emotion)
+        assertEquals("home", reply.visual.scene)
+        assertEquals(SceneCue(), ChatReply.parse("""{"ja":"こんにちは。","zh":"你好。"}""").visual)
+    }
+}

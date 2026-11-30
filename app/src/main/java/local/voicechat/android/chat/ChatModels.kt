@@ -11,7 +11,7 @@ data class ChatMessage(val id: Long, val role: String, val text: String, val tra
     val deliveryError: String = "", val replyTo: Long? = null)
 data class TurnTicket(val id: Long, val attempt: String, val text: String)
 
-data class ChatReply(val ja: String, val zh: String, val memory: JSONObject?) {
+data class ChatReply(val ja: String, val zh: String, val memory: JSONObject?, val visual: SceneCue = SceneCue()) {
     companion object {
         fun parse(raw: String): ChatReply {
             val text = raw.trim().let { if (it.startsWith("```")) it.substringAfter('\n').substringBeforeLast("```").trim() else it }
@@ -19,7 +19,7 @@ data class ChatReply(val ja: String, val zh: String, val memory: JSONObject?) {
             val ja = json.opt("ja") as? String
             val zh = json.opt("zh") as? String
             require(!ja.isNullOrBlank() && !zh.isNullOrBlank() && ja.length <= 1000 && zh.length <= 2000) { "AI回复缺少日文或中文，或内容过长" }
-            return ChatReply(ja.trim(), zh.trim(), json.optJSONObject("memory"))
+            return ChatReply(ja.trim(), zh.trim(), json.optJSONObject("memory"), SceneCue.parse(json.optJSONObject("visual")))
         }
     }
 }

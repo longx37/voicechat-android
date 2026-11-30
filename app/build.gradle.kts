@@ -10,8 +10,8 @@ android {
         applicationId = "local.voicechat.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 13
-        versionName = "0.5.1-preview"
+        versionCode = 15
+        versionName = "0.6.1-preview"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += "arm64-v8a" }
     }
@@ -21,6 +21,10 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
+    sourceSets.getByName("debug") {
+        assets.srcDir(rootProject.file("tools/local/client-assets"))
+        res.srcDir(rootProject.file("tools/local/client-res"))
+    }
     testOptions {
         unitTests.isIncludeAndroidResources = true
         unitTests.all {

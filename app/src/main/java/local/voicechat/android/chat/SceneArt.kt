@@ -1,0 +1,104 @@
+package local.voicechat.android.chat
+
+import android.content.Context
+import android.graphics.BitmapFactory
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import org.json.JSONObject
+import java.time.LocalDate
+import java.util.concurrent.ConcurrentHashMap
+
+/** Artwork is private and optional; appearance never changes persona or conversation memory. */
+object SceneArt {
+    private var cachedCatalog: JSONObject? = null
+    private val specialSelection = ConcurrentHashMap<String, String>()
+    @Synchronized private fun catalog(context: Context): JSONObject = cachedCatalog ?: runCatching {
+        context.assets.open("scene/catalog.json").bufferedReader().use { JSONObject(it.readText()) }
+    }.getOrElse { JSONObject() }.also { cachedCatalog = it }
+    private fun preferences(context: Context) = context.getSharedPreferences("scene-art", 0)
+    private fun actor(context: Context, character: String) = catalog(context).optJSONObject("actors")?.optJSONObject(character)
+    private fun bitmap(context: Context, path: String): ImageBitmap? = runCatching {
+        require(path.startsWith("scene/") && !path.contains(".."))
+        context.assets.open(path).use { BitmapFactory.decodeStream(it)?.asImageBitmap() }
+    }.getOrNull()
+
+    fun background(context: Context, session: Long): ImageBitmap? {
+        val list = catalog(context).optJSONArray("backgrounds") ?: return null
+        val choices = (0 until list.length()).map(list::getString)
+        if (choices.isEmpty()) return null
+        val prefs = preferences(context)
+        val previous = prefs.getString("background", "")
+        val name = if (prefs.getLong("session", -1) == session && previous in choices) previous!!
+        else choices.filter { choices.size == 1 || it != previous }.random().also {
+            prefs.edit().putString("background", it).putLong("session", session).apply()
+        }
+        return bitmap(context, name)
+    }
+    private fun scene(context: Context, character: String): String {
+        val prefs = preferences(context)
+        return if (prefs.getString("scene-date:$character", "") == LocalDate.now().toString())
+            prefs.getString("scene:$character", "daily").orEmpty() else "daily"
+    }
+    private fun selected(context: Context, character: String): String? {
+        val actor = actor(context, character) ?: return null
+        val options = actor.optJSONObject("outfits") ?: return null
+        val manual = outfit(context, character)
+        if (options.has(manual)) return manual
+        val day = LocalDate.now()
+        val category = SceneRules.category(scene(context, character), day.monthValue)
+        val ordinary = options.keys().asSequence().filter { !options.getJSONObject(it).optBoolean("special") }.sorted().toList()
+        val candidates = ordinary.filter { options.getJSONObject(it).optString("category") == category }
+            .ifEmpty { ordinary.filter { options.getJSONObject(it).optString("category") == "daily_cool" } }
+        if (candidates.isEmpty()) return actor.optString("default").takeIf(options::has)
+        return candidates[("$character:$day:$category".hashCode() and Int.MAX_VALUE) % candidates.size]
+    }
+    fun portrait(context: Context, character: String, expression: String): ImageBitmap? {
+        val actor = actor(context, character) ?: return null
+        val row = actor.optJSONObject("outfits")?.optJSONObject(selected(context, character).orEmpty()) ?: return null
+        val pose = if (expression in setOf("k", "y", "j", "l")) "2" else "1"
+        val sprites = row.optJSONObject("sprites") ?: return null
+        return bitmap(context, sprites.optString("$pose-$expression", sprites.optString("1-a", sprites.optString("neutral"))))
+    }
+    fun outfits(context: Context, character: String): List<Pair<String, String>> {
+        val options = actor(context, character)?.optJSONObject("outfits") ?: return emptyList()
+        return options.keys().asSequence().sorted().map { it to options.getJSONObject(it).optString("name", it) }.toList()
+    }
+    fun expressions(context: Context, character: String): List<Pair<String, String>> {
+        val list = actor(context, character)?.optJSONArray("expressions") ?: return emptyList()
+        return (0 until list.length()).map { list.getJSONObject(it) }.filter { it.optString("code") != "z" }
+            .map { it.getString("code") to it.getString("name") }
+    }
+    fun outfit(context: Context, character: String): String = specialSelection[character]
+        ?: preferences(context).getString("outfit:$character", "").orEmpty()
+    fun selectOutfit(context: Context, character: String, id: String) {
+        val options = actor(context, character)?.optJSONObject("outfits")
+        require(id.isEmpty() || options?.has(id) == true)
+        specialSelection.remove(character)
+        if (id.isNotEmpty() && options!!.getJSONObject(id).optBoolean("special")) specialSelection[character] = id
+        else preferences(context).edit().putString("outfit:$character", id).apply()
+    }
+    fun clearSpecial(character: String) { specialSelection.remove(character) }
+    fun manualExpression(context: Context, character: String) = preferences(context).getString("expression:$character", "").orEmpty()
+    fun selectExpression(context: Context, character: String, code: String) {
+        require(code.isEmpty() || expressions(context, character).any { it.first == code })
+        preferences(context).edit().putString("expression:$character", code).apply()
+    }
+    fun expression(context: Context, character: String): String = manualExpression(context, character).ifEmpty {
+        SceneRules.expression(preferences(context).getString("emotion:$character", "neutral").orEmpty())
+    }
+    fun context(context: Context, character: String): String {
+        if (actor(context, character) == null) return ""
+        return "\n" + SceneRules.PROMPT + "\n当前显示场景：${scene(context, character)}。服装只是显示状态，不改变人设。"
+    }
+    fun completed(context: Context, character: String, message: Long, userText: String, cue: SceneCue) {
+        val prefs = preferences(context)
+        if (prefs.getLong("message:$character", -1) == message) return
+        val next = SceneRules.currentScene(userText, cue)
+        val edit = prefs.edit().putLong("message:$character", message).putString("emotion:$character", cue.emotion)
+        if (next != null) {
+            clearSpecial(character)
+            edit.putString("scene:$character", next).putString("scene-date:$character", LocalDate.now().toString())
+        }
+        edit.apply()
+    }
+}

@@ -28,13 +28,15 @@ data class ChatState(val name: String = "角色", val stage: String = "", val me
     val backupPreview: String? = null, val hasRestorePoint: Boolean = false, val notesText: String = "",
     val characterId: String = "", val characters: List<CharacterPack.Info> = emptyList(),
     val voices: List<ModelPacks.Pack> = emptyList(), val voiceId: String = "",
-    val partialJa: String = "", val partialZh: String = "", val resourcesLoading: Boolean = true)
+    val partialJa: String = "", val partialZh: String = "", val resourcesLoading: Boolean = true,
+    val portraitEnabled: Boolean = true)
 
 class ChatViewModel @JvmOverloads constructor(
     application: Application,
     private val speechTasks: SpeechTasks = SpeechTasks.get(application),
     private val conversations: ConversationEngine = ConversationEngine.get(application),
 ) : AndroidViewModel(application) {
+    val sceneSession = System.nanoTime()
     private val context = application.applicationContext
     private val database = ChatStore(context)
     private val api = ChatApi()
@@ -45,7 +47,8 @@ class ChatViewModel @JvmOverloads constructor(
         messages = database.messages(profile.id), draft = preferences.getString("draft", "").orEmpty(),
         model = runCatching { settings.load().model }.getOrDefault("").ifBlank { "未设置API" },
         autoSpeak = preferences.getBoolean("auto-speak", true), steps = preferences.getInt("steps", 40).let { if (it == 8) 8 else 40 },
-        hasRestorePoint = ChatBackup.restorePoint(context).isFile, notesText = database.memory(profile.id).getString("notes")))
+        hasRestorePoint = ChatBackup.restorePoint(context).isFile, notesText = database.memory(profile.id).getString("notes"),
+        portraitEnabled = preferences.getBoolean("portrait-enabled", true)))
     val state = mutable.asStateFlow()
     private var network: Job? = null
     private var disposed = false
@@ -118,6 +121,7 @@ class ChatViewModel @JvmOverloads constructor(
             preferences.edit().putString("draft", draft).commit()
             mutable.update { it.copy(draft = draft) }
         }
+        if (changed) SceneArt.clearSpecial(profile.id)
         profile = next
         ModelPacks.activateCharacter(context, next.id)
         if (changed) withContext(Dispatchers.Main) { speechTasks.player.stop() }
@@ -158,6 +162,19 @@ class ChatViewModel @JvmOverloads constructor(
     } }
     fun clearBackground() {
         SceneBackground.file(context).delete()
+        context.getSharedPreferences("scene-art", 0).edit().putBoolean("custom", false).remove("session").apply()
+        mutable.update { it.copy(backgroundRevision = System.currentTimeMillis()) }
+    }
+    fun selectOutfit(id: String) {
+        SceneArt.selectOutfit(context, profile.id, id)
+        mutable.update { it.copy(backgroundRevision = System.currentTimeMillis()) }
+    }
+    fun portraitEnabled(enabled: Boolean) {
+        preferences.edit().putBoolean("portrait-enabled", enabled).apply()
+        mutable.update { it.copy(portraitEnabled = enabled) }
+    }
+    fun selectExpression(code: String) {
+        SceneArt.selectExpression(context, profile.id, code)
         mutable.update { it.copy(backgroundRevision = System.currentTimeMillis()) }
     }
     fun exportBackup(uri: Uri, previous: Boolean = false) = maintain("正在导出聊天备份…") {

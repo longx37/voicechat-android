@@ -22,5 +22,6 @@ object SceneBackground {
         try { check(bitmap.compress(Bitmap.CompressFormat.JPEG, 90, output)); target.finishWrite(output) }
         catch (error: Throwable) { target.failWrite(output); throw error }
         finally { bitmap.recycle() }
+        context.getSharedPreferences("scene-art", 0).edit().putBoolean("custom", true).apply()
     }
 }

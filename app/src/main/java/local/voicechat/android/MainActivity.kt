@@ -39,6 +39,9 @@ class MainActivity : ComponentActivity() {
     private lateinit var chat: ChatViewModel
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.statusBarColor = android.graphics.Color.TRANSPARENT
+        window.navigationBarColor = android.graphics.Color.TRANSPARENT
         controller = ViewModelProvider(this, ViewModelProvider.AndroidViewModelFactory(application))[BenchmarkViewModel::class.java]
         chat = ViewModelProvider(this, ViewModelProvider.AndroidViewModelFactory(application))[ChatViewModel::class.java]
         WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = true

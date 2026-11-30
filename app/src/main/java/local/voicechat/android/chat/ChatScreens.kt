@@ -3,6 +3,7 @@ package local.voicechat.android.chat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.BorderStroke
@@ -16,6 +17,8 @@ import androidx.compose.ui.platform.LocalConfiguration
 import android.content.res.Configuration
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -62,18 +65,48 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val context = LocalContext.current
     var background by remember { mutableStateOf<ImageBitmap?>(null) }
+    var portrait by remember { mutableStateOf<ImageBitmap?>(null) }
+    val latestReply = state.messages.lastOrNull { it.role == "assistant" }
+    val mood = SceneArt.expression(context, state.characterId)
+    var portraitCharacter by remember { mutableStateOf("") }
+    var displayedReply by remember { mutableStateOf<Long?>(null) }
+    var lastPortraitChange by remember { mutableStateOf(0L) }
+    LaunchedEffect(state.characterId, mood, latestReply?.id, state.backgroundRevision, state.portraitEnabled) {
+        if (!state.portraitEnabled) { portrait = null; return@LaunchedEffect }
+        if (portraitCharacter != state.characterId) { portrait = null; lastPortraitChange = 0 }
+        if (displayedReply != latestReply?.id && lastPortraitChange > 0)
+            delay((2500 - (android.os.SystemClock.elapsedRealtime() - lastPortraitChange)).coerceAtLeast(0))
+        portrait = withContext(Dispatchers.IO) { SceneArt.portrait(context, state.characterId, mood) }
+        portraitCharacter = state.characterId
+        displayedReply = latestReply?.id
+        lastPortraitChange = android.os.SystemClock.elapsedRealtime()
+    }
     LaunchedEffect(state.backgroundRevision) {
-        background = withContext(Dispatchers.IO) { BitmapFactory.decodeFile(SceneBackground.file(context).absolutePath)?.asImageBitmap() }
+        background = withContext(Dispatchers.IO) {
+            val custom = context.getSharedPreferences("scene-art", 0).getBoolean("custom", false)
+            if (custom) BitmapFactory.decodeFile(SceneBackground.file(context).absolutePath)?.asImageBitmap()
+            else SceneArt.background(context, model.sceneSession)
+                ?: BitmapFactory.decodeFile(SceneBackground.file(context).absolutePath)?.asImageBitmap()
+        }
     }
     var history by rememberSaveable { mutableStateOf(false) }
     BackHandler(history) { history = false }
     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFFF0E3D3), Color(0xFFFFF9ED))))) {
         background?.let { Image(it, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alignment = Alignment.Center) }
+        BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
+            if (state.portraitEnabled) portrait?.let {
+                val height = maxHeight * if (landscape) 1.22f else 1.28f
+                val width = height * (it.width.toFloat() / it.height)
+                Image(it, contentDescription = "角色立绘", contentScale = ContentScale.Fit,
+                    modifier = Modifier.align(Alignment.BottomCenter).wrapContentSize(Alignment.BottomCenter, unbounded = true).requiredSize(width, height)
+                        .offset(y = maxHeight * if (landscape) .14f else .20f).testTag("character-portrait"))
+            }
+        }
         Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
         Column(Modifier.align(Alignment.BottomCenter).padding(if (landscape) 10.dp else 16.dp), verticalArrangement = Arrangement.spacedBy(if (landscape) 4.dp else 8.dp)) {
             Row(modifier = if (landscape) Modifier.height(IntrinsicSize.Min) else Modifier,
                 verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Surface(color = Color(0xFFFDF5E8).copy(alpha = .94f), shape = MaterialTheme.shapes.large,
+                Surface(color = Color(0xFFFDF5E8).copy(alpha = .80f), shape = MaterialTheme.shapes.large,
                     modifier = Modifier.weight(1f).then(if (landscape) Modifier.fillMaxHeight() else Modifier).testTag("dialogue-panel")) {
                     Column(Modifier.padding(if (landscape) 9.dp else 12.dp).heightIn(max = if (landscape) 105.dp else 220.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(if (landscape) 3.dp else 6.dp)) {
                         Text(state.name, color = MaterialTheme.colorScheme.primary, fontSize = if (landscape) 12.sp else 14.sp, lineHeight = if (landscape) 16.sp else 20.sp)
@@ -126,10 +159,11 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
             }
             if (state.status.isNotBlank()) Text(state.status, fontSize = if (landscape) 10.sp else 11.sp, lineHeight = if (landscape) 14.sp else 16.sp, color = Color(0xFF665348))
         }
+        }
         if (history) {
             val scroll = rememberLazyListState()
             LaunchedEffect(state.messages.size) { if (state.messages.isNotEmpty()) scroll.scrollToItem(state.messages.lastIndex) }
-            Column(Modifier.fillMaxSize().background(Color(0xFFFFFAF1).copy(alpha = .95f)).padding(20.dp)) {
+            Column(Modifier.fillMaxSize().background(Color(0xFFFFFAF1).copy(alpha = .75f)).testTag("history-overlay").safeDrawingPadding().padding(20.dp)) {
                 Text("对话记录", style = MaterialTheme.typography.headlineSmall)
                 Spacer(Modifier.height(16.dp))
                 LazyColumn(state = scroll, modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(24.dp)) {
@@ -155,13 +189,26 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
         }
     }
 }
-}
 
 @Composable
 fun ChatSettingsScreen(model: ChatViewModel, onBack: () -> Unit, onVoice: () -> Unit, fullscreen: Boolean, onFullscreen: () -> Unit,
     onFiles: () -> Unit = {}) {
     val state by model.state.collectAsState()
     LaunchedEffect(Unit) { model.refreshResources() }
+    var settingsPage by rememberSaveable { mutableStateOf(0) }
+    val settingsContext = LocalContext.current
+    var outfits by remember(state.characterId) { mutableStateOf(emptyList<Pair<String, String>>()) }
+    var expressions by remember(state.characterId) { mutableStateOf(emptyList<Pair<String, String>>()) }
+    LaunchedEffect(state.characterId) {
+        val available = withContext(Dispatchers.IO) {
+            SceneArt.outfits(settingsContext, state.characterId) to SceneArt.expressions(settingsContext, state.characterId)
+        }
+        outfits = available.first
+        expressions = available.second
+    }
+    var selectedOutfit by remember(state.characterId) { mutableStateOf(SceneArt.outfit(settingsContext, state.characterId)) }
+    var selectedExpression by remember(state.characterId) { mutableStateOf(SceneArt.manualExpression(settingsContext, state.characterId)) }
+    var showRules by rememberSaveable { mutableStateOf(false) }
     var config by remember { mutableStateOf(model.config()) }
     var modelsMenu by remember { mutableStateOf(false) }
     var notes by remember { mutableStateOf(model.notes()) }
@@ -186,11 +233,19 @@ fun ChatSettingsScreen(model: ChatViewModel, onBack: () -> Unit, onVoice: () -> 
             confirmButton = { TextButton(enabled = !state.busy && !state.voiceBusy, onClick = model::restoreBackup) { Text("确认恢复") } },
             dismissButton = { TextButton(enabled = !state.busy, onClick = model::cancelRestore) { Text("取消") } })
     }
-    Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(20.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(enabled = !state.busy, onClick = onBack) { Text("‹ 返回") }
             Text("设置", style = MaterialTheme.typography.headlineSmall)
         }
+        val pages = listOf("API", "角色", "语音", "显示", "数据")
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            pages.forEachIndexed { index, label -> FilterChip(selected = settingsPage == index, onClick = { settingsPage = index }, label = { Text(label) }) }
+        }
+        key(settingsPage) {
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).testTag("settings-page"), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        when (settingsPage) {
+            0 -> {
         Text("聊天API", style = MaterialTheme.typography.titleMedium)
         for (row in ApiProvider.entries.chunked(2)) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (provider in row) FilterChip(selected = config.provider == provider, onClick = { config = model.config(provider); modelsMenu = false }, label = { Text(provider.label) })
@@ -213,7 +268,8 @@ fun ChatSettingsScreen(model: ChatViewModel, onBack: () -> Unit, onVoice: () -> 
             for (effort in row) FilterChip(selected = config.effort == effort, onClick = { config = config.copy(effort = effort) }, label = { Text(labels[effort] ?: effort) })
         }
         Button(onClick = { model.saveConfig(config) }) { Text("保存API设置") }
-        HorizontalDivider()
+            }
+            1 -> {
         Text("角色与记忆", style = MaterialTheme.typography.titleMedium)
         Text("${state.name} · ${state.stage}")
         for (character in state.characters) {
@@ -222,6 +278,15 @@ fun ChatSettingsScreen(model: ChatViewModel, onBack: () -> Unit, onVoice: () -> 
             Text("${character.stage} · ${character.bytes / 1024}KB · ${character.version}", style = MaterialTheme.typography.bodySmall)
         }
         OutlinedButton(enabled = !state.voiceBusy && !state.busy, onClick = { importer.launch(arrayOf("application/zip", "application/octet-stream")) }) { Text("导入角色设定包") }
+        OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("本地备注") }, modifier = Modifier.fillMaxWidth(), maxLines = 5)
+        TextButton(enabled = !state.busy, onClick = { model.saveNotes(notes) }) { Text("保存备注") }
+        OutlinedButton(enabled = !state.busy, onClick = { reset = !reset }) { Text("清除自动记忆") }
+        if (reset) {
+            Text("聊天记录会保留，旧轮次不再自动用于后续回复。")
+            TextButton(enabled = !state.busy, onClick = { model.resetMemory(); reset = false }) { Text("确认清除自动记忆") }
+        }
+            }
+            2 -> {
         Text("角色声音", style = MaterialTheme.typography.titleMedium)
         Text("选择声音后绑定当前角色；切换角色时自动读取其绑定。")
         if (state.resourcesLoading) Text("正在读取角色与声音…")
@@ -232,20 +297,6 @@ fun ChatSettingsScreen(model: ChatViewModel, onBack: () -> Unit, onVoice: () -> 
             Text("${voice.format} · ${voice.bytes / (1024 * 1024)}MB · ${voice.id.take(8)}", style = MaterialTheme.typography.bodySmall)
             TextButton(enabled = !state.busy, onClick = { renamingVoice = voice.id; voiceName = voice.name }) { Text("修改声音名称") }
         }
-        OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("本地备注") }, modifier = Modifier.fillMaxWidth(), maxLines = 5)
-        TextButton(enabled = !state.busy, onClick = { model.saveNotes(notes) }) { Text("保存备注") }
-        OutlinedButton(enabled = !state.busy, onClick = { reset = !reset }) { Text("清除自动记忆") }
-        if (reset) {
-            Text("聊天记录会保留，旧轮次不再自动用于后续回复。")
-            TextButton(enabled = !state.busy, onClick = { model.resetMemory(); reset = false }) { Text("确认清除自动记忆") }
-        }
-        HorizontalDivider()
-        Text("聊天备份", style = MaterialTheme.typography.titleMedium)
-        Text("包含当前角色的聊天、自动记忆和备注。恢复需要相同角色与阶段；不包含角色包、API配置、声音模型、背景和语音文件。")
-        OutlinedButton(enabled = !state.busy, onClick = { backupExporter.launch("voicechat-chat-backup.zip") }) { Text("导出聊天备份") }
-        OutlinedButton(enabled = !state.busy && !state.voiceBusy, onClick = { backupImporter.launch(arrayOf("application/zip", "application/octet-stream")) }) { Text("导入聊天备份") }
-        if (state.hasRestorePoint) TextButton(enabled = !state.busy, onClick = { previousExporter.launch("voicechat-before-restore.zip") }) { Text("导出恢复前备份") }
-        HorizontalDivider()
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("回复后自动朗读", modifier = Modifier.weight(1f))
             Switch(checked = state.autoSpeak, onCheckedChange = { model.options(it, state.steps) })
@@ -257,10 +308,49 @@ fun ChatSettingsScreen(model: ChatViewModel, onBack: () -> Unit, onVoice: () -> 
         Text("采样步数影响合成速度和音质。标准为40步，快速8步可缩短等待，音质可能降低。")
         OutlinedButton(enabled = !state.busy, onClick = onFiles) { Text("语音文件 · 播放与删除") }
         OutlinedButton(enabled = !state.busy, onClick = onVoice) { Text("语音测试与模型导入") }
+            }
+            3 -> {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("显示角色立绘", modifier = Modifier.weight(1f))
+            Switch(checked = state.portraitEnabled, onCheckedChange = model::portraitEnabled, modifier = Modifier.testTag("portrait-toggle"))
+        }
+        if (outfits.isNotEmpty()) {
+            Text("立绘服装", style = MaterialTheme.typography.titleMedium)
+            AppearancePicker("服装", outfits, selectedOutfit) { model.selectOutfit(it); selectedOutfit = it }
+            AppearancePicker("表情", expressions, selectedExpression) { model.selectExpression(it); selectedExpression = it }
+            Text("自动服装随当前场景和季节选择；手动选择后固定。特殊服装仅手动，重启后恢复普通装。")
+        }
+        TextButton(onClick = { showRules = !showRules }) { Text(if (showRules) "收起换装与表情规则" else "查看换装与表情规则") }
+        if (showRules) Text("服装只随明确的当前场景变化；回忆、假设和随口提及不触发。学校用校服，寒冷户外用外套，准备睡觉用睡衣，游泳用泳装，祭典用浴衣，圣诞活动用节庆服装。\n特殊服装仅手动选择；旋转保留，重启或切换角色恢复普通装。外观不改变剧情和关系阶段。\n自动表情按她自己本句的主要情绪，在完整回复后更新，至少保持约2.5秒；不随每个字跳变。鼓腮永久排除；亲吻等特殊表情保留手动选择。")
         OutlinedButton(onClick = onFullscreen) { Text(if (fullscreen) "退出全屏" else "进入全屏") }
         OutlinedButton(onClick = { backgroundPicker.launch(arrayOf("image/*")) }) { Text("选择背景图片") }
         TextButton(onClick = model::clearBackground) { Text("恢复默认背景") }
+            }
+            else -> {
+        Text("聊天备份", style = MaterialTheme.typography.titleMedium)
+        Text("包含当前角色的聊天、自动记忆和备注。恢复需要相同角色与阶段；不包含角色包、API配置、声音模型、背景和语音文件。")
+        OutlinedButton(enabled = !state.busy, onClick = { backupExporter.launch("voicechat-chat-backup.zip") }) { Text("导出聊天备份") }
+        OutlinedButton(enabled = !state.busy && !state.voiceBusy, onClick = { backupImporter.launch(arrayOf("application/zip", "application/octet-stream")) }) { Text("导入聊天备份") }
+        if (state.hasRestorePoint) TextButton(enabled = !state.busy, onClick = { previousExporter.launch("voicechat-before-restore.zip") }) { Text("导出恢复前备份") }
+            }
+        }
         Text(state.status, color = MaterialTheme.colorScheme.primary)
         Spacer(Modifier.height(20.dp))
+        }
+        }
+    }
+}
+
+@Composable
+private fun AppearancePicker(title: String, options: List<Pair<String, String>>, selected: String, select: (String) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        OutlinedButton(onClick = { expanded = true }) {
+            Text("$title：${options.firstOrNull { it.first == selected }?.second ?: "自动"}")
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, modifier = Modifier.heightIn(max = 280.dp)) {
+            DropdownMenuItem(text = { Text("自动") }, onClick = { select(""); expanded = false })
+            options.forEach { item -> DropdownMenuItem(text = { Text(item.second) }, onClick = { select(item.first); expanded = false }) }
+        }
     }
 }
