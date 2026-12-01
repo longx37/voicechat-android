@@ -6,7 +6,7 @@ import java.time.LocalDate
 data class SceneCue(val emotion: String = "neutral", val scene: String = "keep", val changed: Boolean = false) {
     companion object {
         private val emotions = setOf("neutral", "happy", "shy", "surprised", "worried", "sad", "angry", "awkward", "crying", "affectionate", "wink", "proud", "serious")
-        private val scenes = setOf("keep", "daily", "school", "outdoors", "home", "sleep", "swimming", "festival", "christmas")
+        private val scenes = setOf("keep", "daily", "school", "outdoors", "home", "sleep", "swimming", "festival", "christmas", "work")
         fun parse(json: JSONObject?): SceneCue = SceneCue(
             json?.optString("emotion")?.takeIf { it in emotions } ?: "neutral",
             json?.optString("scene")?.takeIf { it in scenes } ?: "keep",
@@ -16,12 +16,18 @@ data class SceneCue(val emotion: String = "neutral", val scene: String = "keep",
 
 object SceneRules {
     private val sourcePrefix = Regex("^《[^》]+》\\s*")
-    private val editionSuffix = Regex("\\s+[A-Z]$")
+    private val editionSuffix = Regex("\\s+[A-Z](?=\\s*(?:[（(]|$))")
+    internal fun outfitName(name: String): String = name.trim().replace(sourcePrefix, "").replace(editionSuffix, "").trim()
+
+    internal fun outfitOptions(rows: List<Pair<String, String>>, selected: String): List<Pair<String, String>> =
+        rows.sortedBy { it.first }.map { (id, label) -> id to outfitName(label) }.groupBy { it.second }.values.map { variants ->
+            variants.firstOrNull { it.first == selected } ?: variants.first()
+        }
 
     internal fun dailyOutfit(day: LocalDate, salt: String, candidates: List<Pair<String, String>>): String? {
         if (candidates.isEmpty()) return null
         val families = candidates.sortedBy { it.first }.groupBy { (_, name) ->
-            name.trim().replace(sourcePrefix, "").replace(editionSuffix, "")
+            outfitName(name)
         }.values.toList()
         val rotation = day.toEpochDay() + salt.hashCode()
         val variants = families[Math.floorMod(rotation, families.size.toLong()).toInt()]
@@ -33,6 +39,7 @@ object SceneRules {
         "swimming" -> "swimwear"
         "festival" -> "festival"
         "christmas" -> "christmas"
+        "work" -> "work"
         "sleep" -> "sleepwear"
         "home" -> "loungewear"
         "school" -> if (month in 6..9) "school_warm" else "school_winter"
@@ -63,11 +70,14 @@ object SceneRules {
         if (Regex("打算|想去|准备去|明天|以后|将来|つもり|予定").containsMatchIn(userText) &&
             !Regex("已经到了|我们到了|正在|到家了|回家了").containsMatchIn(userText)) return null
         if (Regex("不去|没去|没有去|不在|并不|不是在|别去|行かない").containsMatchIn(userText)) return null
+        if (cue.scene == "work" &&
+            (!Regex("店|咖啡馆|餐馆").containsMatchIn(userText) ||
+                !Regex("上班|工作|打工|值班|帮忙|勤務|仕事|手伝").containsMatchIn(userText))) return null
         return cue.scene
     }
     const val PROMPT = """
 可增加visual对象：{"emotion":"neutral","scene":"keep","scene_changed":false}。这是显示控制资料，不写进ja/zh台词。
 emotion只描述你自己本句的主要情绪，可用neutral/happy/shy/surprised/worried/sad/angry/awkward/crying/affectionate/wink/proud/serious。不要照搬用户或第三者的情绪；否定、引用和假设不是你自己的情绪，不明确用neutral。
-scene可用keep/daily/school/outdoors/home/sleep/swimming/festival/christmas。只在用户明确确认此刻已经进入相应场景时设置scene_changed=true，否则keep/false。过去、假设、随口提及、日期或时刻本身不能确认场景；睡衣需在家准备睡觉，泳装需实际游泳场景。模型不得选择裸体、内衣或特殊服装，不得推进剧情或关系阶段。
+scene可用keep/daily/school/outdoors/home/sleep/swimming/festival/christmas/work。只在用户明确确认此刻已经进入相应场景时设置scene_changed=true，否则keep/false。过去、假设、随口提及、日期或时刻本身不能确认场景；睡衣需在家准备睡觉，泳装需实际游泳场景，work需是角色当前在店里工作。模型不得选择裸体、内衣或特殊服装，不得推进剧情或关系阶段。
 """
 }

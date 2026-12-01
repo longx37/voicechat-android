@@ -52,6 +52,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import local.voicechat.android.R
 import local.voicechat.android.speech.VoiceJobStatus
+import java.time.Month
+import java.time.MonthDay
 
 @Composable
 private fun GameIcon(symbol: String, description: String, enabled: Boolean = true, action: () -> Unit) {
@@ -164,16 +166,18 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
         }
         if (uiVisible && !history && storyPanel.isEmpty()) Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
         Row(Modifier.align(Alignment.TopEnd).padding(if (landscape) 10.dp else 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             val buttonSize = Modifier.size(if (landscape) 28.dp else 40.dp)
-            Box {
-                GameControl("今日来信", true, buttonSize, openLetter) {
+            Box(buttonSize) {
+                GameControl("今日来信", true, Modifier.matchParentSize(), openLetter) {
                     Icon(painterResource(R.drawable.ic_daily_letter), null, Modifier.size(21.dp))
                 }
                 if (state.letter?.opened == false) Badge(Modifier.align(Alignment.TopEnd).offset(x = (-3).dp, y = 3.dp))
             }
-            GameControl("关系手账", true, buttonSize, { focus.clearFocus(); keyboard?.hide(); storyPanel = "bond" }) {
-                Icon(painterResource(R.drawable.ic_bond_journal), null, Modifier.size(21.dp))
+            Box(buttonSize) {
+                GameControl("关系手账", true, Modifier.matchParentSize(), { focus.clearFocus(); keyboard?.hide(); storyPanel = "bond" }) {
+                    Icon(painterResource(R.drawable.ic_bond_journal), null, Modifier.size(21.dp))
+                }
             }
         }
         Column(Modifier.align(Alignment.BottomCenter).padding(if (landscape) 10.dp else 16.dp), verticalArrangement = Arrangement.spacedBy(if (landscape) 4.dp else 8.dp)) {
@@ -470,10 +474,7 @@ fun ChatSettingsScreen(model: ChatViewModel, onBack: () -> Unit, onVoice: () -> 
             1 -> {
         Text("角色与记忆", style = MaterialTheme.typography.titleMedium)
         Text("${state.name} · ${state.stage}")
-        var birthday by remember(state.birthday) { mutableStateOf(state.birthday) }
-        OutlinedTextField(value = birthday, onValueChange = { birthday = it.take(5) }, singleLine = true,
-            label = { Text("生日来信（可留空）") }, placeholder = { Text("月-日，例如 07-15") })
-        TextButton(enabled = !state.busy, onClick = { model.saveBirthday(birthday) }) { Text("保存生日") }
+        BirthdaySettings(state.birthday, !state.busy, model::saveBirthday)
         for (character in state.characters) {
             FilterChip(selected = character.id == state.characterId,
                 enabled = !state.busy, onClick = { model.selectCharacter(character.id) }, label = { Text(character.name) })
@@ -528,7 +529,7 @@ fun ChatSettingsScreen(model: ChatViewModel, onBack: () -> Unit, onVoice: () -> 
             Text("自动服装随场景和季节选择。同类有多套时跨天轮换；手动选择后固定。")
         }
         TextButton(onClick = { showRules = !showRules }) { Text(if (showRules) "收起换装与表情规则" else "查看换装与表情规则") }
-        if (showRules) Text("服装只随明确的当前场景变化；回忆、假设和随口提及不触发。学校用校服，寒冷户外用外套，准备睡觉用睡衣，游泳用泳装，祭典用浴衣，圣诞活动用节庆服装。\n特殊服装仅手动选择；旋转保留，重启或切换角色恢复普通装。外观不改变剧情和关系阶段。\n自动表情按她自己本句的主要情绪，在完整回复后更新，至少保持约2.5秒；不随每个字跳变。鼓腮永久排除；亲吻等特殊表情保留手动选择。")
+        if (showRules) Text("服装只随明确的当前场景变化；回忆、假设和随口提及不触发。学校用校服，寒冷户外用外套，准备睡觉用睡衣，游泳用泳装，祭典用浴衣，明确在店里工作时用店员制服。\n特殊服装仅手动选择；旋转保留，重启或切换角色恢复普通装。外观不改变剧情和关系阶段。\n自动表情按她自己本句的主要情绪，在完整回复后更新，至少保持约2.5秒；不随每个字跳变。鼓腮永久排除；亲吻等特殊表情保留手动选择。")
         OutlinedButton(onClick = onFullscreen) { Text(if (fullscreen) "退出全屏" else "进入全屏") }
         OutlinedButton(onClick = { backgroundPicker.launch(arrayOf("image/*")) }) { Text("选择背景图片") }
         TextButton(onClick = model::clearBackground) { Text("恢复默认背景") }
@@ -544,6 +545,44 @@ fun ChatSettingsScreen(model: ChatViewModel, onBack: () -> Unit, onVoice: () -> 
         Text(state.status, color = MaterialTheme.colorScheme.primary)
         Spacer(Modifier.height(20.dp))
         }
+        }
+    }
+}
+
+@Composable
+private fun BirthdaySettings(saved: String, enabled: Boolean, save: (MonthDay?) -> Unit) {
+    val current = remember(saved) { runCatching { MonthDay.parse("--$saved") }.getOrNull() }
+    var month by rememberSaveable(saved) { mutableStateOf(current?.monthValue ?: 0) }
+    var day by rememberSaveable(saved) { mutableStateOf(current?.dayOfMonth ?: 0) }
+    Text("生日来信", style = MaterialTheme.typography.titleMedium)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        BirthdayNumber(if (month == 0) "选择月份" else "${month}月", 12, enabled, "月") {
+            month = it
+            if (day > Month.of(it).maxLength()) day = 0
+        }
+        BirthdayNumber(if (day == 0) "选择日期" else "${day}日",
+            if (month > 0) Month.of(month).maxLength() else 0, enabled && month > 0, "日") { day = it }
+    }
+    val selected = if (month > 0 && day > 0) MonthDay.of(month, day) else null
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Button(enabled = enabled && selected != null && selected != current,
+            onClick = { save(selected) }) { Text("保存生日") }
+        if (current != null) TextButton(enabled = enabled, onClick = { save(null) }) { Text("清除生日") }
+    }
+    Text(if (current == null) "尚未设置生日" else "已保存：${current.monthValue}月${current.dayOfMonth}日",
+        style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("saved-birthday"))
+}
+
+@Composable
+private fun BirthdayNumber(label: String, count: Int, enabled: Boolean, suffix: String, select: (Int) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        OutlinedButton(enabled = enabled, onClick = { expanded = true }) { Text(label) }
+        DropdownMenu(expanded, { expanded = false }, modifier = Modifier.heightIn(max = 280.dp)) {
+            for (value in 1..count) DropdownMenuItem(text = { Text("$value$suffix") }, onClick = {
+                select(value)
+                expanded = false
+            })
         }
     }
 }

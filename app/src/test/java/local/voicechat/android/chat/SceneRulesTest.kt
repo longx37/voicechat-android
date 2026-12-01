@@ -42,6 +42,15 @@ class SceneRulesTest {
         assertEquals(following, SceneRules.dailyOutfit(next, "example:daily_cool", outfits.reversed()))
         assertEquals("2-b", SceneRules.dailyOutfit(next, "example:festival", outfits.takeLast(1)))
     }
+    @Test fun outfitMenuPreservesTheSelectedVariantAndWorkRequiresAnActualShopShift() {
+        val outfits = listOf("a" to "《1》 冬装 A", "b" to "《2》 冬装 B", "c" to "浅色衣服")
+        assertEquals(listOf("b" to "冬装", "c" to "浅色衣服"), SceneRules.outfitOptions(outfits, "b"))
+        val work = SceneCue.parse(JSONObject("""{"scene":"work","scene_changed":true}"""))
+        assertNull(SceneRules.currentScene("今天是圣诞节", work))
+        assertNull(SceneRules.currentScene("明天要去店里打工", work))
+        assertEquals("work", SceneRules.currentScene("她现在正在店里值班", work))
+        assertEquals("work", SceneRules.category("work", 2))
+    }
     @Test fun optionalVisualMetadataDoesNotEnterSpokenText() {
         val reply = ChatReply.parse("""{"ja":"こんにちは。","zh":"你好。","visual":{"emotion":"happy","scene":"home","scene_changed":true}}""")
         assertEquals("こんにちは。", reply.ja)

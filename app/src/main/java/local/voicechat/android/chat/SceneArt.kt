@@ -60,15 +60,18 @@ object SceneArt {
     }
     fun outfits(context: Context, character: String): List<Pair<String, String>> {
         val options = actor(context, character)?.optJSONObject("outfits") ?: return emptyList()
-        return options.keys().asSequence().sorted().map { it to options.getJSONObject(it).optString("name", it) }.toList()
+        val rows = options.keys().asSequence().map { it to options.getJSONObject(it).optString("name", it) }.toList()
+        return SceneRules.outfitOptions(rows, outfit(context, character))
     }
     fun expressions(context: Context, character: String): List<Pair<String, String>> {
         val list = actor(context, character)?.optJSONArray("expressions") ?: return emptyList()
         return (0 until list.length()).map { list.getJSONObject(it) }.filter { it.optString("code") != "z" }
             .map { it.getString("code") to it.getString("name") }
     }
-    fun outfit(context: Context, character: String): String = specialSelection[character]
-        ?: preferences(context).getString("outfit:$character", "").orEmpty()
+    fun outfit(context: Context, character: String): String {
+        val stored = specialSelection[character] ?: preferences(context).getString("outfit:$character", "").orEmpty()
+        return actor(context, character)?.optJSONObject("outfit_aliases")?.optString(stored, stored) ?: stored
+    }
     fun selectOutfit(context: Context, character: String, id: String) {
         val options = actor(context, character)?.optJSONObject("outfits")
         require(id.isEmpty() || options?.has(id) == true)

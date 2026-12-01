@@ -138,15 +138,10 @@ class ChatViewModel @JvmOverloads constructor(
         settings.save(config)
         mutable.update { it.copy(model = config.model.ifBlank { "未选择模型" }, status = "API设置已保存") }
     }.onFailure { e -> mutable.update { it.copy(status = e.message ?: "设置保存失败") } }
-    fun saveBirthday(value: String) {
-        val normalized = value.trim()
-        val valid = normalized.isEmpty() || runCatching { MonthDay.parse("--$normalized") }.isSuccess
-        if (!valid) {
-            mutable.update { it.copy(status = "请输入月-日，例如 07-15") }
-            return
-        }
+    fun saveBirthday(value: MonthDay?) {
+        val normalized = value?.toString()?.removePrefix("--").orEmpty()
         preferences.edit().putString("letter-birthday", normalized).apply()
-        mutable.update { it.copy(birthday = normalized, status = if (normalized.isBlank()) "已移除生日" else "生日已保存") }
+        mutable.update { it.copy(birthday = normalized, status = "") }
     }
     fun fetchModels(config: ApiConfig) {
         if (state.value.loadingModels) return
