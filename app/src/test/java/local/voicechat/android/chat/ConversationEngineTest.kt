@@ -11,6 +11,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.time.LocalDate
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
@@ -118,8 +119,73 @@ class ConversationEngineTest {
             assertEquals("chat-audio/1.wav", message.audio)
             assertEquals(Delivery.SENT, message.delivery)
             assertEquals("备注", db.memory("example").getString("notes"))
-            assertEquals(2, db.readableDatabase.version)
+            assertEquals(3, db.readableDatabase.version)
         }
+    }
+
+    @Test fun dailyLetterIsSinglePerDayAndOnlyParticipatedStoriesCanContinue() = runBlocking {
+        val day = LocalDate.now()
+        val scope = DailyStories.scope(profile)
+        val quote = "明天请帮我问问这把锁的主人"
+        val detail = JSONObject().put("summary", "她答应去问锁的主人。").put("quote", quote)
+        var letterCalls = 0
+        val engine = ConversationEngine(app, { _, prompt, messages ->
+            if (messages.singleOrNull()?.text == "写今天的语音来信。") {
+                letterCalls++
+                if (letterCalls == 2) assertTrue(prompt.contains("她答应去问锁的主人"))
+                ChatApi.Result(ChatReply("鍵が置いてあった。", "有一把锁放在这里。", null, title = "窗边的锁"), "example")
+            } else {
+                assertTrue(prompt.contains("有一把锁"))
+                ChatApi.Result(ChatReply("明日聞いてみるね。", "明天去问问看。", null, eventFollowup = detail, eventMemory = detail), "example")
+            }
+        }, Dispatchers.Unconfined)
+        val first = engine.dailyLetter(profile, config, day, false)
+        assertEquals(first, engine.dailyLetter(profile, config.copy(model = "replacement"), day, false))
+        assertEquals(1, letterCalls)
+        assertNull(read { it.stories.seed(scope, day.plusDays(1)).continuation })
+        engine.send(profile, config, quote, letterDay = day)
+        assertEquals(2, engine.dailyLetter(profile, config, day.plusDays(1), false).episode)
+        assertEquals(1, read { it.stories.seed(scope, day.plusDays(2)).episode })
+        assertEquals("窗边的锁", read { it.stories.bond(scope, includeChanges = true).memories.single().title })
+    }
+
+    @Test fun ordinaryChatRejectsUngroundedScoringAndCommitsExactlyOnceOnRetry() = runBlocking {
+        val scope = DailyStories.scope(profile)
+        val phrase = "我把刚才弄坏的纸灯修好了"
+        var calls = 0
+        val engine = ConversationEngine(app, { _, _, _ ->
+            calls++
+            if (calls == 2) error("offline")
+            val evidence = if (calls == 1) "不存在的原话" else phrase
+            val update = JSONObject().put("kind", "attention").put("quote", evidence).put("reason", "坦诚地分享了经历")
+            ChatApi.Result(answer().reply.copy(bond = update), "example")
+        }, Dispatchers.Unconfined)
+        engine.send(profile, config, "今天的灯挺好看")
+        assertEquals(100, read { it.stories.bond(scope).score })
+        try { engine.send(profile, config, phrase); fail("Expected failure") } catch (_: IllegalStateException) { }
+        val failed = read { it.messages(profile.id).last().id }
+        engine.send(profile, config, "", failed)
+        engine.send(profile, config, "", failed)
+        engine.send(profile, config, phrase)
+        assertEquals(103, read { it.stories.bond(scope).score })
+        assertEquals(1, read { it.stories.bond(scope, includeChanges = true).changes.size })
+    }
+
+    @Test fun relationshipThresholdRequiresDiscussionAndExplicitConfirmation() = runBlocking {
+        val scope = DailyStories.scope(profile)
+        read { it.writableDatabase.execSQL(
+            "INSERT INTO bond_state(scope,score,stage) VALUES (?,?,?)",
+            arrayOf(scope, 800, BondStage.TRUST.ordinal)) }
+        val engine = ConversationEngine(app, { _, _, _ ->
+            ChatApi.Result(answer().reply.copy(relationshipDiscussed = true), "example")
+        }, Dispatchers.Unconfined)
+        assertFalse(read { it.stories.advance(scope, BondStage.PARTNER) })
+        engine.send(profile, config, "说说我们现在的关系吧")
+        assertFalse(read { it.stories.advance(scope, BondStage.PARTNER) })
+        engine.send(profile, config, "我想和你聊聊彼此的心意", relationshipTalk = true)
+        assertEquals(BondStage.TRUST, read { it.stories.bond(scope).stage })
+        assertTrue(read { it.stories.advance(scope, BondStage.PARTNER) })
+        assertEquals(BondStage.PARTNER, read { it.stories.bond(scope).stage })
     }
     @Test fun lateRetryCannotOverwriteANewerFact() {
         read { db ->

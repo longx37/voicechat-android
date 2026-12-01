@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.platform.testTag
+import local.voicechat.android.speech.VoiceJobStatus
 
 @Composable
 private fun GameIcon(symbol: String, description: String, enabled: Boolean = true, action: () -> Unit) {
@@ -114,8 +115,33 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
         }
     }
     var history by rememberSaveable { mutableStateOf(false) }
+    var storyPanel by rememberSaveable { mutableStateOf("") }
+    var autoLetter by remember { mutableStateOf(false) }
+    LaunchedEffect(state.characterId, state.model) {
+        while (true) {
+            model.requestLetter()
+            delay(30_000)
+        }
+    }
+    LaunchedEffect(storyPanel, state.letter?.day, state.letterAudio?.status, autoLetter) {
+        if (storyPanel == "letter" && state.letter != null) {
+            model.openLetter()
+            if (autoLetter && state.letterAudio?.status == VoiceJobStatus.READY) {
+                autoLetter = false
+                model.playLetter(automatic = true)
+            }
+        }
+    }
     val openHistory = { focus.clearFocus(); keyboard?.hide(); history = true }
+    val openLetter = {
+        focus.clearFocus()
+        keyboard?.hide()
+        autoLetter = state.letter?.opened != true
+        storyPanel = "letter"
+        model.requestLetter()
+    }
     BackHandler(history) { history = false }
+    BackHandler(storyPanel.isNotEmpty()) { storyPanel = ""; autoLetter = false }
     BackHandler(!uiVisible) { uiVisible = true }
     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFFF0E3D3), Color(0xFFFFF9ED))))) {
         background?.let { Image(it, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alignment = Alignment.Center) }
@@ -128,8 +154,21 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
                         .offset(y = maxHeight * if (landscape) .14f else .19f).testTag("character-portrait"))
             }
         }
-        if (uiVisible && !history) Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+        if (uiVisible && !history && storyPanel.isEmpty()) Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+        Row(Modifier.align(Alignment.TopEnd).padding(if (landscape) 10.dp else 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Box {
+                GameIcon("✉", "今日来信", action = openLetter)
+                if (state.letter?.opened == false) Badge(Modifier.align(Alignment.TopEnd))
+            }
+            GameIcon("♡", "关系手账") { focus.clearFocus(); keyboard?.hide(); storyPanel = "bond" }
+        }
         Column(Modifier.align(Alignment.BottomCenter).padding(if (landscape) 10.dp else 16.dp), verticalArrangement = Arrangement.spacedBy(if (landscape) 4.dp else 8.dp)) {
+            if (state.letterTalk != null || state.relationshipTalk) {
+                AssistChip(onClick = model::endStoryTalk, label = {
+                    Text(if (state.relationshipTalk) "关系话题 ×" else "今日来信 · ${state.letter?.title.orEmpty()} ×")
+                })
+            }
             Row(modifier = if (landscape) Modifier.height(IntrinsicSize.Min) else Modifier,
                 verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Surface(color = Color(0xFFFDF5E8).copy(alpha = 1 - state.dialogueTransparency / 100f), shape = MaterialTheme.shapes.large,
@@ -214,6 +253,95 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
                     }
                 }
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) { GameIcon("‹", "返回对话") { history = false } }
+            }
+        }
+        if (storyPanel.isNotEmpty() && uiVisible) {
+            StoryPanel(state, storyPanel, model, close = { storyPanel = ""; autoLetter = false })
+        }
+    }
+}
+
+@Composable
+private fun StoryPanel(state: ChatState, panel: String, model: ChatViewModel, close: () -> Unit) {
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).safeDrawingPadding().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(if (panel == "letter") "今日来信" else "关系手账", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+            GameIcon("‹", "返回对话", action = close)
+        }
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (panel == "letter") {
+                val letter = state.letter
+                if (letter != null) {
+                    Text("${letter.day} · ${state.name}" + if (letter.episode > 1) " · 续篇 ${letter.episode}/3" else "",
+                        style = MaterialTheme.typography.bodySmall)
+                    if (letter.title != letter.zh) Text(letter.title, style = MaterialTheme.typography.titleMedium)
+                    Text(letter.ja)
+                    Text(letter.zh, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val audio = state.letterAudio
+                    val waiting = audio?.status in setOf(VoiceJobStatus.QUEUED, VoiceJobStatus.RUNNING)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(enabled = !waiting, onClick = { model.playLetter() }) {
+                            Text(when {
+                                waiting -> "语音生成中"
+                                audio?.status == VoiceJobStatus.READY -> "播放来信"
+                                audio != null -> "重新生成语音"
+                                else -> "生成语音"
+                            })
+                        }
+                        Button(enabled = !state.busy, onClick = { model.talkAboutLetter(); close() }) { Text("聊这件事") }
+                    }
+                    if (state.status.contains("声音包") || state.status.contains("来信语音")) {
+                        Text(state.status, style = MaterialTheme.typography.bodySmall)
+                    }
+                } else if (state.letterLoading) {
+                    Text("正在写今天的来信…")
+                } else {
+                    Text(state.letterError.ifBlank { "今天的来信还没生成。" })
+                    OutlinedButton(onClick = { model.requestLetter(retry = true) }) { Text("生成今日来信") }
+                }
+            } else {
+                val bond = state.bond
+                Text("${state.name} · ${bond.stage.label}", style = MaterialTheme.typography.titleMedium)
+                Text("好感度 ${bond.score} / 1000")
+                LinearProgressIndicator(progress = { bond.score / 1000f }, modifier = Modifier.fillMaxWidth())
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("允许关系成长", Modifier.weight(1f))
+                    Switch(bond.growth, model::relationshipGrowth, enabled = !state.busy)
+                }
+                val next = bond.candidate
+                if (next != null) {
+                    if (bond.deferred) {
+                        TextButton(enabled = !state.busy, onClick = { model.deferRelationship(false) }) { Text("重新考虑关系话题") }
+                    } else {
+                        Text(if (next == BondStage.PARTNER) "可以聊聊彼此的心意。" else "可以聊聊你们现在的相处方式。")
+                        OutlinedButton(enabled = !state.busy, onClick = { model.talkAboutRelationship(); close() }) { Text("聊聊关系") }
+                        if (bond.discussed) {
+                            Button(enabled = !state.busy, onClick = { model.acceptRelationship(next) }) {
+                                Text(if (next == BondStage.PARTNER) "确认成为恋人" else "确认进入${next.label}阶段")
+                            }
+                        }
+                        TextButton(enabled = !state.busy, onClick = { model.deferRelationship(true) }) {
+                            Text(if (next == BondStage.PARTNER) "继续做朋友" else "以后再聊")
+                        }
+                    }
+                } else if (bond.growth) {
+                    bond.stage.next?.let { Text("${it.threshold} 分可开启关系话题", style = MaterialTheme.typography.bodySmall) }
+                }
+                Text("最近变化", style = MaterialTheme.typography.titleMedium)
+                if (bond.changes.isEmpty()) Text("还没有好感度变化")
+                for (change in bond.changes) {
+                    Text("${if (change.delta > 0) "+" else ""}${change.delta} · ${change.reason}")
+                }
+                if (bond.memories.isNotEmpty()) {
+                    Text("共同经历", style = MaterialTheme.typography.titleMedium)
+                    for (memory in bond.memories) {
+                        Text("${memory.day} · ${memory.title}", style = MaterialTheme.typography.bodySmall)
+                        Text(memory.summary)
+                    }
+                }
+                Text("每天最多增加 25 分、减少 15 分。离线、拒绝邀约和意见不同都不扣分。", style = MaterialTheme.typography.bodySmall)
             }
         }
     }
@@ -311,6 +439,10 @@ fun ChatSettingsScreen(model: ChatViewModel, onBack: () -> Unit, onVoice: () -> 
             1 -> {
         Text("角色与记忆", style = MaterialTheme.typography.titleMedium)
         Text("${state.name} · ${state.stage}")
+        var birthday by remember(state.birthday) { mutableStateOf(state.birthday) }
+        OutlinedTextField(value = birthday, onValueChange = { birthday = it.take(5) }, singleLine = true,
+            label = { Text("生日来信（可留空）") }, placeholder = { Text("月-日，例如 07-15") })
+        TextButton(enabled = !state.busy, onClick = { model.saveBirthday(birthday) }) { Text("保存生日") }
         for (character in state.characters) {
             FilterChip(selected = character.id == state.characterId,
                 enabled = !state.busy, onClick = { model.selectCharacter(character.id) }, label = { Text(character.name) })
@@ -372,7 +504,7 @@ fun ChatSettingsScreen(model: ChatViewModel, onBack: () -> Unit, onVoice: () -> 
             }
             else -> {
         Text("聊天备份", style = MaterialTheme.typography.titleMedium)
-        Text("包含当前角色的聊天、自动记忆和备注。恢复需要相同角色与阶段；不包含角色包、API配置、声音模型、背景和语音文件。")
+        Text("包含当前角色的聊天、自动记忆和备注。恢复需要相同角色与阶段；来信、关系手账、角色包、API配置、声音模型、背景和语音文件另存在本机。")
         OutlinedButton(enabled = !state.busy, onClick = { backupExporter.launch("voicechat-chat-backup.zip") }) { Text("导出聊天备份") }
         OutlinedButton(enabled = !state.busy && !state.voiceBusy, onClick = { backupImporter.launch(arrayOf("application/zip", "application/octet-stream")) }) { Text("导入聊天备份") }
         if (state.hasRestorePoint) TextButton(enabled = !state.busy, onClick = { previousExporter.launch("voicechat-before-restore.zip") }) { Text("导出恢复前备份") }

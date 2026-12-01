@@ -9,13 +9,15 @@ import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
 
-class ChatStore(context: Context) : SQLiteOpenHelper(context, "chat.sqlite3", null, 2) {
+class ChatStore(context: Context) : SQLiteOpenHelper(context, "chat.sqlite3", null, 3) {
+    internal val stories get() = StoryStore(writableDatabase)
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE messages(id INTEGER PRIMARY KEY AUTOINCREMENT, character TEXT NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL, translation TEXT NOT NULL, audio TEXT, model TEXT NOT NULL, created INTEGER NOT NULL, delivery TEXT NOT NULL DEFAULT 'SENT', delivery_error TEXT NOT NULL DEFAULT '', attempt TEXT NOT NULL DEFAULT '', reply_to INTEGER)")
         db.execSQL("CREATE INDEX message_character ON messages(character,id)")
         db.execSQL("CREATE UNIQUE INDEX one_reply_per_turn ON messages(reply_to) WHERE reply_to IS NOT NULL")
         db.execSQL("CREATE TABLE memory(character TEXT PRIMARY KEY, summary TEXT NOT NULL DEFAULT '', summary_ms INTEGER NOT NULL DEFAULT 0, notes TEXT NOT NULL DEFAULT '', boundary INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE TABLE facts(character TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, source_id INTEGER NOT NULL, quote TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(character,key))")
+        StoryStore.create(db)
     }
     override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
         if (old < 2) {
@@ -25,6 +27,7 @@ class ChatStore(context: Context) : SQLiteOpenHelper(context, "chat.sqlite3", nu
             db.execSQL("ALTER TABLE messages ADD COLUMN reply_to INTEGER")
             db.execSQL("CREATE UNIQUE INDEX one_reply_per_turn ON messages(reply_to) WHERE reply_to IS NOT NULL")
         }
+        if (old < 3) StoryStore.create(db)
     }
     private fun message(cursor: Cursor) = ChatMessage(cursor.getLong(0), cursor.getString(1), cursor.getString(2), cursor.getString(3),
         if (cursor.isNull(4)) null else cursor.getString(4), cursor.getString(5), cursor.getLong(6),
@@ -40,7 +43,8 @@ class ChatStore(context: Context) : SQLiteOpenHelper(context, "chat.sqlite3", nu
         "SELECT id,role,text,translation,audio,model,created,delivery,delivery_error,reply_to FROM messages WHERE reply_to=? AND character=?", arrayOf(id.toString(), character)).use {
         if (it.moveToFirst()) message(it) else null
     }
-    fun beginTurn(character: String, text: String, retryId: Long?): TurnTicket {
+    fun beginTurn(character: String, text: String, retryId: Long?, storyScope: String? = null,
+        letter: java.time.LocalDate? = null, relationship: Boolean = false): TurnTicket {
         writableDatabase.beginTransaction()
         try {
             val attempt = UUID.randomUUID().toString()
@@ -49,6 +53,7 @@ class ChatStore(context: Context) : SQLiteOpenHelper(context, "chat.sqlite3", nu
             if (retryId == null) {
                 require(text.isNotBlank()) { "请输入消息" }
                 id = add(character, "user", text); content = text
+                if (storyScope != null) stories.bind(id, storyScope, letter, relationship)
             } else {
                 require(retryId > boundary(character)) { "这条消息在记忆清除之前，请作为新消息发送" }
                 content = readableDatabase.rawQuery("SELECT text FROM messages WHERE id=? AND character=? AND role='user' AND delivery IN ('FAILED','CANCELLED')", arrayOf(retryId.toString(), character)).use {
@@ -66,13 +71,15 @@ class ChatStore(context: Context) : SQLiteOpenHelper(context, "chat.sqlite3", nu
         return writableDatabase.update("messages", ContentValues().apply { put("delivery", state.name); put("delivery_error", error.take(500)) },
             "id=? AND attempt=? AND delivery='PENDING'", arrayOf(ticket.id.toString(), ticket.attempt)) == 1
     }
-    fun completeTurn(character: String, ticket: TurnTicket, result: ChatApi.Result, history: List<ChatMessage>): Long {
+    fun completeTurn(character: String, ticket: TurnTicket, result: ChatApi.Result, history: List<ChatMessage>,
+        storyScope: String? = null, day: java.time.LocalDate = java.time.LocalDate.now()): Long {
         writableDatabase.beginTransaction()
         try {
             check(endTurn(ticket, Delivery.SENT)) { "请求已结束，回复不能重复保存" }
             val id = add(character, "assistant", result.reply.ja, result.reply.zh, result.model)
             writableDatabase.update("messages", ContentValues().apply { put("reply_to", ticket.id) }, "id=?", arrayOf(id.toString()))
             updateMemory(character, result.reply.memory, history)
+            if (storyScope != null) stories.record(storyScope, ticket, result.reply, history, day)
             writableDatabase.setTransactionSuccessful()
             return id
         } finally { writableDatabase.endTransaction() }

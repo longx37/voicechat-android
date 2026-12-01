@@ -117,7 +117,7 @@ class ChatDataDeviceTest {
             old.version = 1
         } finally { old.close() }
         store { db ->
-            assertEquals(2, db.readableDatabase.version)
+            assertEquals(3, db.readableDatabase.version)
             val row = db.messages(profile.id).single()
             assertEquals("hello", row.text)
             assertEquals("sample.wav", row.audio)

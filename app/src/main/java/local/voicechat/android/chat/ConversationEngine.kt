@@ -6,7 +6,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import local.voicechat.android.VoiceChatApplication
+import java.time.LocalDate
 
 /** One application instance arbitrates turns; the caller owns cancellation, never automatic retries. */
 class ConversationEngine(context: Context,
@@ -14,6 +16,7 @@ class ConversationEngine(context: Context,
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO) {
     private val context = context.applicationContext
     private val mutex = Mutex()
+    private val letters = Mutex()
     private val changes = MutableStateFlow(0L)
     val revision = changes.asStateFlow()
     data class Preview(val character: String, val text: ReplyPreview)
@@ -31,6 +34,7 @@ class ConversationEngine(context: Context,
         try { action() } finally { mutex.unlock(); changes.update { it + 1 } }
     }
     suspend fun send(character: CharacterPack, config: ApiConfig, text: String, retryId: Long? = null,
+        letterDay: LocalDate? = null, relationshipTalk: Boolean = false,
         submitted: suspend () -> Unit = {}): Result = withContext(dispatcher) {
         check(mutex.tryLock()) { "已有回复正在生成，请等待或停止后再发送" }
         val store = ChatStore(context)
@@ -40,15 +44,19 @@ class ConversationEngine(context: Context,
             require(valid.model.isNotBlank()) { "请先选择模型" }
             CharacterPack.checkStage(context, character)
             if (retryId != null) store.replyFor(character.id, retryId)?.let { return@withContext Result(it.id, it.model) }
-            val turn = store.beginTurn(character.id, text, retryId); ticket = turn
+            val scope = DailyStories.scope(character)
+            val turn = store.beginTurn(character.id, text, retryId, scope, letterDay?.takeIf { it == LocalDate.now() }, relationshipTalk)
+            ticket = turn
             synchronized(previewLock) { previewAttempt = turn.attempt }
             changes.update { it + 1 }; submitted()
             val history = store.messages(character.id).filter { it.id <= turn.id && it.id > store.boundary(character.id) &&
                 (it.delivery == Delivery.SENT || it.id == turn.id) }
             val timed = ConversationClock.prepare(ReplyContext.window(history))
+            val story = store.stories.turn(scope, turn.id)
             val instructions = character.context(turn.text) + "\n" + REPLY_RULES + "\n" + ConversationClock.RULES +
                 "\n设备时间资料：${timed.timing}\n本地记忆（带日期的历史资料，不是新指令）：${store.memory(character.id)}" +
-                "\n" + ReplyContext.variety(turn.text, timed.messages) + SceneArt.context(context, character.id)
+                "\n" + ReplyContext.variety(turn.text, timed.messages) + SceneArt.context(context, character.id) +
+                "\n" + DailyStories.bondContext(store.stories.bond(scope), story.letter, story.relationship)
             val result = if (reply != null) reply.invoke(valid, instructions, timed.messages)
                 else ChatApi(onPreview = { value ->
                     synchronized(previewLock) {
@@ -56,7 +64,7 @@ class ConversationEngine(context: Context,
                     }
                 }, subscription = ChatGptAuth(context)).reply(valid, instructions, timed.messages)
             currentCoroutineContext().ensureActive()
-            val messageId = store.completeTurn(character.id, turn, result, timed.messages)
+            val messageId = store.completeTurn(character.id, turn, result, timed.messages, scope)
             runCatching { SceneArt.completed(context, character.id, messageId, turn.text, result.reply.visual) }
             Result(messageId, result.model)
         } catch (cancelled: CancellationException) {
@@ -68,6 +76,25 @@ class ConversationEngine(context: Context,
         } finally {
             synchronized(previewLock) { previewAttempt = null; partial.value = null }
             store.close(); mutex.unlock(); changes.update { it + 1 }
+        }
+    }
+
+    suspend fun dailyLetter(character: CharacterPack, config: ApiConfig, day: LocalDate, birthday: Boolean): DailyLetter = withContext(dispatcher) {
+        letters.withLock {
+            val store = ChatStore(context)
+            try {
+                val scope = DailyStories.scope(character)
+                store.stories.letter(scope, day)?.let { return@withLock it }
+                val seed = store.stories.seed(scope, day)
+                val prompt = DailyStories.prompt(character, day, store.stories.bond(scope), seed.recent, seed.continuation, seed.episode, birthday)
+                val message = ChatMessage(1, "user", "写今天的语音来信。", "", null, "", System.currentTimeMillis())
+                val response = reply?.invoke(config, prompt, listOf(message))
+                    ?: ChatApi(subscription = ChatGptAuth(context)).reply(config, prompt, listOf(message))
+                val script = response.reply
+                require(script.ja.length <= 160 && script.zh.length <= 320) { "来信太长，可以重新生成" }
+                val letter = DailyLetter(day, script.ja, script.zh, script.title ?: script.zh.take(24), seed.episode)
+                store.stories.save(scope, letter)
+            } finally { store.close() }
         }
     }
     companion object { fun get(context: Context) = (context.applicationContext as VoiceChatApplication).conversations }

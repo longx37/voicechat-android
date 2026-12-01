@@ -11,7 +11,9 @@ data class ChatMessage(val id: Long, val role: String, val text: String, val tra
     val deliveryError: String = "", val replyTo: Long? = null)
 data class TurnTicket(val id: Long, val attempt: String, val text: String)
 
-data class ChatReply(val ja: String, val zh: String, val memory: JSONObject?, val visual: SceneCue = SceneCue()) {
+data class ChatReply(val ja: String, val zh: String, val memory: JSONObject?, val visual: SceneCue = SceneCue(),
+    val title: String? = null, val bond: JSONObject? = null, val eventFollowup: JSONObject? = null,
+    val eventClosed: Boolean = false, val relationshipDiscussed: Boolean = false, val eventMemory: JSONObject? = null) {
     companion object {
         fun parse(raw: String): ChatReply {
             val text = raw.trim().let { if (it.startsWith("```")) it.substringAfter('\n').substringBeforeLast("```").trim() else it }
@@ -19,7 +21,9 @@ data class ChatReply(val ja: String, val zh: String, val memory: JSONObject?, va
             val ja = json.opt("ja") as? String
             val zh = json.opt("zh") as? String
             require(!ja.isNullOrBlank() && !zh.isNullOrBlank() && ja.length <= 1000 && zh.length <= 2000) { "AI回复缺少日文或中文，或内容过长" }
-            return ChatReply(ja.trim(), zh.trim(), json.optJSONObject("memory"), SceneCue.parse(json.optJSONObject("visual")))
+            return ChatReply(ja.trim(), zh.trim(), json.optJSONObject("memory"), SceneCue.parse(json.optJSONObject("visual")),
+                json.strictText("title", 32), json.optJSONObject("bond"), json.optJSONObject("event_followup"),
+                json.opt("event_closed") == true, json.opt("relationship_discussed") == true, json.optJSONObject("event_memory"))
         }
     }
 }
@@ -64,6 +68,9 @@ object ConversationClock {
 const val REPLY_RULES = """
 用户通常用中文输入。用自然的日语回应，并提供准确的简体中文翻译。
 每次日文回复1到3个短句，通常不超过120个日文字符。不输出旁白、动作描写或Markdown。
+像这时候真的在和对方说话：顺着当前话题一句一句接，自然可以有一点犹豫、好笑或具体细节，不必每次总结、安慰或反问。
+称呼格式是叫名字时的写法。普通对话优先省略名字与姓名后的敬称，日语和译文一致。久别初见、特意叫住对方或认真表达时才考虑用名。
+上一轮已叫过名字，下一轮通常省略。同一会话不靠反复叫名字表现亲近；用户主动要求时按其要求。
 只返回JSON对象：{"ja":"日文台词","zh":"中文翻译"}。
 可增加memory对象：{"facts":[{"key":"稳定英文键","value":"中文事实","source_id":消息ID,"quote":"用户原话"}],"summary":"聊天摘要，最多500字","source_ids":[依据的消息ID]}。
 只记录用户明确说过的稳定信息、偏好或约定，quote必须逐字来自对应用户消息。不得把猜测、角色回复、剧情资料或一次性要求当用户事实。
