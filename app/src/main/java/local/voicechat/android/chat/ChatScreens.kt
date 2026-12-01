@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Image
@@ -28,7 +29,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.scale
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -42,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -54,6 +55,8 @@ import local.voicechat.android.R
 import local.voicechat.android.speech.VoiceJobStatus
 import java.time.Month
 import java.time.MonthDay
+import kotlin.math.PI
+import kotlin.math.sin
 
 @Composable
 private fun GameIcon(symbol: String, description: String, enabled: Boolean = true, action: () -> Unit) {
@@ -282,20 +285,25 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
 
 @Composable
 private fun DailyLetterPopup(close: () -> Unit) {
-    val entry = remember { Animatable(0.88f) }
-    LaunchedEffect(Unit) { entry.animateTo(1f, tween(200)) }
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.30f))
-        .testTag("daily-letter-popup").clickable(onClickLabel = "收下来信", onClick = close),
+    val flight = remember { Animatable(1f) }
+    LaunchedEffect(Unit) {
+        flight.animateTo(0f, tween(1050, easing = CubicBezierEasing(0.22f, 0.7f, 0.3f, 1f)))
+    }
+    BoxWithConstraints(Modifier.fillMaxSize().clipToBounds().testTag("daily-letter-popup")
+        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null,
+            onClickLabel = "收下来信", onClick = close),
         contentAlignment = Alignment.Center) {
-        Surface(Modifier.scale(entry.value), shape = MaterialTheme.shapes.large,
-            color = MaterialTheme.colorScheme.secondaryContainer) {
-            Column(Modifier.padding(horizontal = 40.dp, vertical = 24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Icon(painterResource(R.drawable.ic_daily_letter), null, Modifier.size(76.dp))
-                Text("今日来信", style = MaterialTheme.typography.titleMedium)
-                Text("点任意处收下", style = MaterialTheme.typography.bodySmall)
+        val envelopeWidth = minOf(maxWidth * 0.62f, maxHeight * 0.88f, 280.dp)
+        val travel = (maxWidth + envelopeWidth) / 2 + 24.dp
+        Image(painterResource(R.drawable.daily_letter_watercolor), contentDescription = "今日来信",
+            modifier = Modifier.width(envelopeWidth).aspectRatio(1.5f).graphicsLayer {
+                val remaining = flight.value
+                val drift = sin((1f - remaining) * 2f * PI).toFloat() * remaining
+                translationX = travel.toPx() * remaining
+                translationY = (-48.dp).toPx() * remaining + 28.dp.toPx() * drift
+                rotationZ = 13f * remaining - 12f * drift
             }
-        }
+        )
     }
 }
 
