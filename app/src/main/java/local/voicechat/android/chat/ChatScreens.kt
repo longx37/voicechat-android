@@ -29,6 +29,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -42,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -295,15 +298,20 @@ private fun DailyLetterPopup(close: () -> Unit) {
         contentAlignment = Alignment.Center) {
         val envelopeWidth = minOf(maxWidth * 0.62f, maxHeight * 0.88f, 280.dp)
         val travel = (maxWidth + envelopeWidth) / 2 + 24.dp
-        Image(painterResource(R.drawable.daily_letter_watercolor), contentDescription = "今日来信",
-            modifier = Modifier.width(envelopeWidth).aspectRatio(1.5f).graphicsLayer {
-                val remaining = flight.value
-                val drift = sin((1f - remaining) * 2f * PI).toFloat() * remaining
-                translationX = travel.toPx() * remaining
-                translationY = (-48.dp).toPx() * remaining + 28.dp.toPx() * drift
-                rotationZ = 13f * remaining - 12f * drift
-            }
-        )
+        val envelope = painterResource(R.drawable.daily_letter_watercolor)
+        Box(Modifier.width(envelopeWidth).aspectRatio(1.5f).graphicsLayer {
+            val remaining = flight.value
+            val drift = sin((1f - remaining) * 2f * PI).toFloat() * remaining
+            translationX = -travel.toPx() * remaining
+            translationY = (-48.dp).toPx() * remaining + 28.dp.toPx() * drift
+            rotationZ = -13f * remaining + 12f * drift
+        }) {
+            Image(envelope, contentDescription = null, alpha = 0.34f,
+                colorFilter = ColorFilter.tint(Color(0xFF38291E)),
+                modifier = Modifier.matchParentSize().offset(x = 2.dp, y = 7.dp)
+                    .blur(8.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded))
+            Image(envelope, contentDescription = "今日来信", modifier = Modifier.matchParentSize())
+        }
     }
 }
 

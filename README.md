@@ -1,6 +1,8 @@
 # VoiceChat Android
 
-Kotlin、Jetpack Compose 与 ONNX Runtime 实现的安卓聊天和本地语音原型。当前开发版为0.7.4-preview，尚未完成跨设备兼容性验证。
+Kotlin、Jetpack Compose 与 ONNX Runtime 实现的安卓聊天和本地语音原型。当前开发版为0.7.5-preview，尚未完成跨设备兼容性验证。
+
+0.7.5 信封从左侧飘入，纸张轮廓带有柔和投影。
 
 0.7.4 新来信以水彩信封从屏幕右侧飘入并停在中央。画面仅显示信封，点击后开始本地语音合成。
 
