@@ -346,8 +346,21 @@ class ChatViewModel @JvmOverloads constructor(
                     prepareLetterAudio(letter)
                 }
             } catch (error: CancellationException) { throw error }
-            catch (_: Exception) {
-                if (profile == character) mutable.update { it.copy(letterError = "今天的来信没生成，请检查 API 设置或网络后重试。") }
+            catch (error: Exception) {
+                if (profile == character) {
+                    val reason = when {
+                        error is ChatApi.ApiFailure && config.provider == ApiProvider.CHATGPT && error.code in setOf(401, 403) ->
+                            "订阅服务未接受本次授权（HTTP ${error.code}），请检查登录状态和所选模型。"
+                        error is ChatApi.ApiFailure -> error.message
+                        error is java.io.IOException -> "网络连接中断，请重试。"
+                        error.message in setOf("请先使用ChatGPT订阅登录", "请重新登录并授权订阅额度", "ChatGPT登录已失效，请重新登录",
+                            "连接失败，请检查网络和接口地址", "请先填写API Key", "AI没有返回有效的双语回复，请重试",
+                            "AI回复缺少日文或中文，或内容过长", "来信太长，可以重新生成", "ChatGPT回复未完成，请检查订阅额度或重试",
+                            "API连接提前结束，回复尚未完成，请重试") -> error.message
+                        else -> "请检查 API 设置或网络后重试。"
+                    }
+                    mutable.update { it.copy(letterError = "今天的来信没生成。$reason") }
+                }
             } finally { if (profile == character) mutable.update { it.copy(letterLoading = false) } }
         }
     }
