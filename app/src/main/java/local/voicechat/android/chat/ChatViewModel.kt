@@ -39,7 +39,9 @@ data class ChatState(val name: String = "角色", val stage: String = "", val me
     val loginBusy: Boolean = false, val subscriptionEmail: String = "",
     val letter: DailyLetter? = null, val letterLoading: Boolean = false, val letterError: String = "",
     val letterAudio: VoiceJob? = null, val letterTalk: LocalDate? = null,
-    val bond: BondState = BondState(), val relationshipTalk: Boolean = false, val birthday: String = "")
+    val bond: BondState = BondState(), val relationshipTalk: Boolean = false, val birthday: String = "",
+    val appearanceDay: LocalDate = LocalDate.now(), val letterIntro: LocalDate? = null,
+    val letterAutoplay: LocalDate? = null)
 
 class ChatViewModel @JvmOverloads constructor(
     application: Application,
@@ -128,7 +130,10 @@ class ChatViewModel @JvmOverloads constructor(
             } finally { mutable.update { it.copy(loginBusy = false) } }
         }
     }
-    fun edit(text: String) { mutable.update { it.copy(draft = text) }; preferences.edit().putString("draft", text).apply() }
+    fun edit(text: String) {
+        mutable.update { it.copy(draft = text, letterAutoplay = it.letterAutoplay?.takeIf { text.isBlank() }) }
+        preferences.edit().putString("draft", text).apply()
+    }
     fun saveConfig(config: ApiConfig) = runCatching {
         settings.save(config)
         mutable.update { it.copy(model = config.model.ifBlank { "未选择模型" }, status = "API设置已保存") }
@@ -186,7 +191,7 @@ class ChatViewModel @JvmOverloads constructor(
             letterRequest?.cancel()
             lastLetterAttempt = ""
             mutable.update { it.copy(letter = null, letterAudio = null, letterTalk = null, letterError = "",
-                letterLoading = false, relationshipTalk = false) }
+                letterLoading = false, relationshipTalk = false, letterIntro = null, letterAutoplay = null) }
             speechTasks.player.stop()
         }
         pendingBackup = null
@@ -316,15 +321,17 @@ class ChatViewModel @JvmOverloads constructor(
         letter?.let { card -> jobs.firstOrNull { it.request.key == card.voiceKey(DailyStories.scope(profile)) } }
 
     fun requestLetter(retry: Boolean = false) {
+        refreshAppearanceDay()
         if (disposed || state.value.characterId.isBlank() || maintenance != null || letterRequest?.isActive == true) return
         val day = LocalDate.now()
         val character = profile
         val scope = DailyStories.scope(character)
         val cached = database.stories.letter(scope, day)
         if (cached != null) {
-            mutable.update { it.copy(letter = cached, letterAudio = audioFor(cached), letterError = "",
+            val audio = audioFor(cached)
+            mutable.update { it.copy(letter = cached, letterAudio = audio, letterError = "",
                 letterTalk = it.letterTalk?.takeIf { value -> value == day }) }
-            if (audioFor(cached) == null) prepareLetterAudio(cached)
+            if (cached.opened && audio == null && ModelPacks.voiceReady(context)) prepareLetterAudio(cached)
             return
         }
         mutable.update { it.copy(letter = null, letterAudio = null, letterTalk = null) }
@@ -343,7 +350,6 @@ class ChatViewModel @JvmOverloads constructor(
                 val letter = conversations.dailyLetter(character, config, day, birthday)
                 if (profile == character && LocalDate.now() == day) {
                     mutable.update { it.copy(letter = letter, letterAudio = audioFor(letter)) }
-                    prepareLetterAudio(letter)
                 }
             } catch (error: CancellationException) { throw error }
             catch (error: Exception) {
@@ -366,7 +372,10 @@ class ChatViewModel @JvmOverloads constructor(
     }
 
     private fun prepareLetterAudio(letter: DailyLetter): VoiceJob? {
-        if (!ModelPacks.voiceReady(context)) return null
+        if (!ModelPacks.voiceReady(context)) {
+            mutable.update { it.copy(status = "请选择当前角色的声音包，来信文字可正常阅读") }
+            return null
+        }
         return runCatching {
             val request = VoiceRequest(letter.voiceKey(DailyStories.scope(profile)), VoiceJobKind.TEXT, letter.ja,
                 profile.speechText(letter.ja), state.value.steps, profile.id, autoplay = false)
@@ -374,24 +383,29 @@ class ChatViewModel @JvmOverloads constructor(
         }.onFailure { mutable.update { it.copy(status = "来信语音启动失败，可以手动重试") } }.getOrNull()
     }
 
-    fun openLetter() {
-        val letter = state.value.letter ?: return
-        if (letter.opened) return
+    fun acknowledgeLetter() {
+        val letter = state.value.letter?.takeIf { !it.opened && it.day == LocalDate.now() } ?: return
         database.stories.open(DailyStories.scope(profile), letter.day)
-        mutable.update { it.copy(letter = letter.copy(opened = true)) }
+        mutable.update { it.copy(letter = letter.copy(opened = true), letterIntro = letter.day,
+            letterTalk = letter.day, relationshipTalk = false,
+            letterAutoplay = letter.day.takeIf { _ -> it.autoSpeak }) }
+        if (prepareLetterAudio(letter) == null) {
+            mutable.update { it.copy(letterAutoplay = null) }
+        }
     }
 
-    fun playLetter(automatic: Boolean = false) {
+    fun playLetter() {
         val letter = state.value.letter ?: return
-        val job = audioFor(letter)
-        if (automatic && ((context as? VoiceChatApplication)?.isVisible != true ||
-                !state.value.autoSpeak || state.value.busy || state.value.draft.isNotBlank())) return
-        if (job != null && speechTasks.file(job) != null) {
-            runCatching { speechTasks.play(job) }.onFailure { mutable.update { it.copy(status = "来信语音播放失败") } }
-        } else if (!automatic) {
-            if (!ModelPacks.voiceReady(context)) mutable.update { it.copy(status = "请为当前角色选择声音包") }
-            else prepareLetterAudio(letter)
-        }
+        val job = audioFor(letter)?.takeIf { it.status == VoiceJobStatus.READY } ?: return
+        runCatching { speechTasks.play(job) }.onFailure { mutable.update { it.copy(status = "来信语音播放失败") } }
+    }
+
+    fun finishLetterAutoplay(visible: Boolean) {
+        val snapshot = state.value
+        if (snapshot.letterAutoplay == null || snapshot.letterAudio?.status != VoiceJobStatus.READY) return
+        mutable.update { it.copy(letterAutoplay = null) }
+        if (visible && (context as? VoiceChatApplication)?.isVisible == true &&
+            snapshot.autoSpeak && !snapshot.busy) playLetter()
     }
 
     fun talkAboutLetter() {
@@ -434,7 +448,7 @@ class ChatViewModel @JvmOverloads constructor(
         val story = state.value.letterTalk
         val relationship = state.value.relationshipTalk
         network = viewModelScope.launch {
-            mutable.update { it.copy(busy = true, status = if (retryId == null) "正在回复…" else "正在重试回复…") }
+            mutable.update { it.copy(busy = true, letterAutoplay = null, status = if (retryId == null) "正在回复…" else "正在重试回复…") }
             try {
                 val config = settings.load().validated()
                 require(config.model.isNotBlank()) { "请在设置中选择或填写模型ID" }
@@ -442,7 +456,7 @@ class ChatViewModel @JvmOverloads constructor(
                     withContext(Dispatchers.Main) { if (retryId == null) edit(""); refresh() }
                 }
                 refresh()
-                mutable.update { it.copy(status = "回复完成", model = result.model) }
+                mutable.update { it.copy(status = "回复完成", model = result.model, letterIntro = null) }
                 if (state.value.autoSpeak && ModelPacks.voiceReady(context)) speak(result.messageId)
             } catch (e: CancellationException) { mutable.update { it.copy(status = "已取消"); }; refresh(); throw e }
             catch (e: Exception) { refresh(); mutable.update { it.copy(status = e.message ?: "回复失败，可在原消息处重试") } }
@@ -464,10 +478,18 @@ class ChatViewModel @JvmOverloads constructor(
         } catch (error: Exception) { mutable.update { it.copy(status = error.message ?: "语音任务启动失败") } }
     }
     fun resumeSpeech() {
+        refreshAppearanceDay()
         speechTasks.resumePending()
         viewModelScope.launch {
             withContext(Dispatchers.IO) { speechTasks.reconcileCompletedMessages() }
             refresh()
+        }
+    }
+    private fun refreshAppearanceDay() {
+        val today = LocalDate.now()
+        mutable.update {
+            if (it.appearanceDay == today) it else it.copy(appearanceDay = today, letterTalk = null,
+                letterIntro = null, letterAutoplay = null)
         }
     }
     fun cancel() { network?.cancel(); speechTasks.cancelAll() }

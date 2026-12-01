@@ -1,6 +1,7 @@
 package local.voicechat.android.chat
 
 import org.json.JSONObject
+import java.time.LocalDate
 
 data class SceneCue(val emotion: String = "neutral", val scene: String = "keep", val changed: Boolean = false) {
     companion object {
@@ -14,6 +15,20 @@ data class SceneCue(val emotion: String = "neutral", val scene: String = "keep",
 }
 
 object SceneRules {
+    private val sourcePrefix = Regex("^《[^》]+》\\s*")
+    private val editionSuffix = Regex("\\s+[A-Z]$")
+
+    internal fun dailyOutfit(day: LocalDate, salt: String, candidates: List<Pair<String, String>>): String? {
+        if (candidates.isEmpty()) return null
+        val families = candidates.sortedBy { it.first }.groupBy { (_, name) ->
+            name.trim().replace(sourcePrefix, "").replace(editionSuffix, "")
+        }.values.toList()
+        val rotation = day.toEpochDay() + salt.hashCode()
+        val variants = families[Math.floorMod(rotation, families.size.toLong()).toInt()]
+        val edition = Math.floorDiv(rotation, families.size.toLong())
+        return variants[Math.floorMod(edition, variants.size.toLong()).toInt()].first
+    }
+
     fun category(scene: String, month: Int): String = when (scene) {
         "swimming" -> "swimwear"
         "festival" -> "festival"

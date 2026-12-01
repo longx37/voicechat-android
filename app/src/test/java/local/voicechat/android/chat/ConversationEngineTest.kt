@@ -141,6 +141,9 @@ class ConversationEngineTest {
         }, Dispatchers.Unconfined)
         val first = engine.dailyLetter(profile, config, day, false)
         assertEquals(first, engine.dailyLetter(profile, config.copy(model = "replacement"), day, false))
+        assertFalse(first.opened)
+        read { it.stories.open(scope, day) }
+        assertTrue(engine.dailyLetter(profile, config, day, false).opened)
         assertEquals(1, letterCalls)
         assertNull(read { it.stories.seed(scope, day.plusDays(1)).continuation })
         engine.send(profile, config, quote, letterDay = day)

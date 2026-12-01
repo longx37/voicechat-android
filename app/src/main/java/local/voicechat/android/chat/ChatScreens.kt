@@ -4,6 +4,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.BorderStroke
@@ -19,12 +21,14 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import android.content.res.Configuration
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.scale
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -45,6 +49,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import local.voicechat.android.R
 import local.voicechat.android.speech.VoiceJobStatus
 
 @Composable
@@ -56,10 +62,15 @@ private fun GameIcon(symbol: String, description: String, enabled: Boolean = tru
 @Composable
 private fun GameControl(symbol: String, description: String, enabled: Boolean = true,
     modifier: Modifier = Modifier, action: () -> Unit) {
+    GameControl(description, enabled, modifier, action) { Text(symbol, fontSize = 20.sp) }
+}
+
+@Composable
+private fun GameControl(description: String, enabled: Boolean, modifier: Modifier, action: () -> Unit,
+    content: @Composable () -> Unit) {
     CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
-    FilledTonalIconButton(onClick = action, enabled = enabled, shape = MaterialTheme.shapes.small, modifier = modifier.semantics { contentDescription = description }) {
-        Text(symbol, fontSize = 20.sp)
-    }
+        FilledTonalIconButton(onClick = action, enabled = enabled, shape = MaterialTheme.shapes.small,
+            modifier = modifier.semantics { contentDescription = description }, content = content)
     }
 }
 
@@ -96,12 +107,12 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
     var portraitCharacter by remember { mutableStateOf("") }
     var displayedReply by remember { mutableStateOf<Long?>(null) }
     var lastPortraitChange by remember { mutableStateOf(0L) }
-    LaunchedEffect(state.characterId, mood, latestReply?.id, state.backgroundRevision, state.portraitEnabled) {
+    LaunchedEffect(state.characterId, mood, latestReply?.id, state.backgroundRevision, state.portraitEnabled, state.appearanceDay) {
         if (!state.portraitEnabled) { portrait = null; return@LaunchedEffect }
         if (portraitCharacter != state.characterId) { portrait = null; lastPortraitChange = 0 }
         if (displayedReply != latestReply?.id && lastPortraitChange > 0)
             delay((2500 - (android.os.SystemClock.elapsedRealtime() - lastPortraitChange)).coerceAtLeast(0))
-        portrait = withContext(Dispatchers.IO) { SceneArt.portrait(context, state.characterId, mood) }
+        portrait = withContext(Dispatchers.IO) { SceneArt.portrait(context, state.characterId, mood, state.appearanceDay) }
         portraitCharacter = state.characterId
         displayedReply = latestReply?.id
         lastPortraitChange = android.os.SystemClock.elapsedRealtime()
@@ -116,32 +127,29 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
     }
     var history by rememberSaveable { mutableStateOf(false) }
     var storyPanel by rememberSaveable { mutableStateOf("") }
-    var autoLetter by remember { mutableStateOf(false) }
+    val keyboardOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val letterPopup = state.letter?.let { it.day == state.appearanceDay && !it.opened } == true &&
+        uiVisible && !history && storyPanel.isEmpty() && !state.busy && !keyboardOpen
+    val closePopup = { model.acknowledgeLetter() }
     LaunchedEffect(state.characterId, state.model) {
         while (true) {
             model.requestLetter()
             delay(30_000)
         }
     }
-    LaunchedEffect(storyPanel, state.letter?.day, state.letterAudio?.status, autoLetter) {
-        if (storyPanel == "letter" && state.letter != null) {
-            model.openLetter()
-            if (autoLetter && state.letterAudio?.status == VoiceJobStatus.READY) {
-                autoLetter = false
-                model.playLetter(automatic = true)
-            }
-        }
+    LaunchedEffect(storyPanel, history, uiVisible, keyboardOpen, state.letterAutoplay, state.letterAudio?.status) {
+        model.finishLetterAutoplay(uiVisible && !history && storyPanel.isEmpty() && !keyboardOpen)
     }
     val openHistory = { focus.clearFocus(); keyboard?.hide(); history = true }
     val openLetter = {
         focus.clearFocus()
         keyboard?.hide()
-        autoLetter = state.letter?.opened != true
         storyPanel = "letter"
         model.requestLetter()
     }
     BackHandler(history) { history = false }
-    BackHandler(storyPanel.isNotEmpty()) { storyPanel = ""; autoLetter = false }
+    BackHandler(storyPanel.isNotEmpty()) { storyPanel = "" }
+    BackHandler(letterPopup, onBack = closePopup)
     BackHandler(!uiVisible) { uiVisible = true }
     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFFF0E3D3), Color(0xFFFFF9ED))))) {
         background?.let { Image(it, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alignment = Alignment.Center) }
@@ -157,11 +165,16 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
         if (uiVisible && !history && storyPanel.isEmpty()) Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
         Row(Modifier.align(Alignment.TopEnd).padding(if (landscape) 10.dp else 16.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            val buttonSize = Modifier.size(if (landscape) 28.dp else 40.dp)
             Box {
-                GameIcon("✉", "今日来信", action = openLetter)
-                if (state.letter?.opened == false) Badge(Modifier.align(Alignment.TopEnd))
+                GameControl("今日来信", true, buttonSize, openLetter) {
+                    Icon(painterResource(R.drawable.ic_daily_letter), null, Modifier.size(21.dp))
+                }
+                if (state.letter?.opened == false) Badge(Modifier.align(Alignment.TopEnd).offset(x = (-3).dp, y = 3.dp))
             }
-            GameIcon("♡", "关系手账") { focus.clearFocus(); keyboard?.hide(); storyPanel = "bond" }
+            GameControl("关系手账", true, buttonSize, { focus.clearFocus(); keyboard?.hide(); storyPanel = "bond" }) {
+                Icon(painterResource(R.drawable.ic_bond_journal), null, Modifier.size(21.dp))
+            }
         }
         Column(Modifier.align(Alignment.BottomCenter).padding(if (landscape) 10.dp else 16.dp), verticalArrangement = Arrangement.spacedBy(if (landscape) 4.dp else 8.dp)) {
             if (state.letterTalk != null || state.relationshipTalk) {
@@ -177,8 +190,9 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
                         Text(state.name, color = MaterialTheme.colorScheme.primary, fontSize = if (landscape) 12.sp else 14.sp, lineHeight = if (landscape) 16.sp else 20.sp)
                         val latest = state.messages.lastOrNull { it.role == "assistant" }
                         val live = state.busy && state.partialJa.isNotBlank()
-                        val ja = if (live) state.partialJa else latest?.text ?: "配置API并导入角色设定后，就可以开始聊天。"
-                        val zh = if (live) state.partialZh else latest?.translation.orEmpty()
+                        val intro = state.letter?.takeIf { letterPopup || it.day == state.letterIntro }
+                        val ja = if (live) state.partialJa else intro?.ja ?: latest?.text ?: "配置API并导入角色设定后，就可以开始聊天。"
+                        val zh = if (live) state.partialZh else intro?.zh ?: latest?.translation.orEmpty()
                         Text(ja, fontSize = if (landscape) 14.sp else 17.sp, lineHeight = if (landscape) 19.sp else 25.sp)
                         if (zh.isNotBlank()) Text(zh, color = Color(0xFF897568), fontSize = if (landscape) 11.sp else 13.sp, lineHeight = if (landscape) 16.sp else 20.sp)
                     }
@@ -256,7 +270,27 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
             }
         }
         if (storyPanel.isNotEmpty() && uiVisible) {
-            StoryPanel(state, storyPanel, model, close = { storyPanel = ""; autoLetter = false })
+            StoryPanel(state, storyPanel, model, close = { storyPanel = "" })
+        }
+        if (letterPopup) DailyLetterPopup(closePopup)
+    }
+}
+
+@Composable
+private fun DailyLetterPopup(close: () -> Unit) {
+    val entry = remember { Animatable(0.88f) }
+    LaunchedEffect(Unit) { entry.animateTo(1f, tween(200)) }
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.30f))
+        .testTag("daily-letter-popup").clickable(onClickLabel = "收下来信", onClick = close),
+        contentAlignment = Alignment.Center) {
+        Surface(Modifier.scale(entry.value), shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.secondaryContainer) {
+            Column(Modifier.padding(horizontal = 40.dp, vertical = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(painterResource(R.drawable.ic_daily_letter), null, Modifier.size(76.dp))
+                Text("今日来信", style = MaterialTheme.typography.titleMedium)
+                Text("点任意处收下", style = MaterialTheme.typography.bodySmall)
+            }
         }
     }
 }
@@ -282,15 +316,12 @@ private fun StoryPanel(state: ChatState, panel: String, model: ChatViewModel, cl
                     val audio = state.letterAudio
                     val waiting = audio?.status in setOf(VoiceJobStatus.QUEUED, VoiceJobStatus.RUNNING)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedButton(enabled = !waiting, onClick = { model.playLetter() }) {
-                            Text(when {
-                                waiting -> "语音生成中"
-                                audio?.status == VoiceJobStatus.READY -> "播放来信"
-                                audio != null -> "重新生成语音"
-                                else -> "生成语音"
-                            })
-                        }
+                        if (audio?.status == VoiceJobStatus.READY) OutlinedButton(onClick = model::playLetter) { Text("播放来信") }
+                        else if (waiting) Text("语音生成中", style = MaterialTheme.typography.bodySmall)
                         Button(enabled = !state.busy, onClick = { model.talkAboutLetter(); close() }) { Text("聊这件事") }
+                    }
+                    if (audio?.status in setOf(VoiceJobStatus.FAILED, VoiceJobStatus.CANCELLED)) {
+                        Text("语音未完成，可在设置的「语音文件」中继续。", style = MaterialTheme.typography.bodySmall)
                     }
                     if (state.status.contains("声音包") || state.status.contains("来信语音")) {
                         Text(state.status, style = MaterialTheme.typography.bodySmall)
@@ -494,7 +525,7 @@ fun ChatSettingsScreen(model: ChatViewModel, onBack: () -> Unit, onVoice: () -> 
             Text("立绘服装", style = MaterialTheme.typography.titleMedium)
             AppearancePicker("服装", outfits, selectedOutfit) { model.selectOutfit(it); selectedOutfit = it }
             AppearancePicker("表情", expressions, selectedExpression) { model.selectExpression(it); selectedExpression = it }
-            Text("自动服装随当前场景和季节选择；手动选择后固定。特殊服装仅手动，重启后恢复普通装。")
+            Text("自动服装随场景和季节选择。同类有多套时跨天轮换；手动选择后固定。")
         }
         TextButton(onClick = { showRules = !showRules }) { Text(if (showRules) "收起换装与表情规则" else "查看换装与表情规则") }
         if (showRules) Text("服装只随明确的当前场景变化；回忆、假设和随口提及不触发。学校用校服，寒冷户外用外套，准备睡觉用睡衣，游泳用泳装，祭典用浴衣，圣诞活动用节庆服装。\n特殊服装仅手动选择；旋转保留，重启或切换角色恢复普通装。外观不改变剧情和关系阶段。\n自动表情按她自己本句的主要情绪，在完整回复后更新，至少保持约2.5秒；不随每个字跳变。鼓腮永久排除；亲吻等特殊表情保留手动选择。")

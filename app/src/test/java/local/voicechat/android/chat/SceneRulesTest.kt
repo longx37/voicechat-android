@@ -6,6 +6,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.time.LocalDate
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
@@ -29,6 +30,17 @@ class SceneRulesTest {
         assertEquals("coat", SceneRules.category("outdoors", 1))
         assertEquals("sleepwear", SceneRules.category("sleep", 7))
         assertEquals("school_warm", SceneRules.category("school", 7))
+    }
+    @Test fun automaticOutfitsRotateAcrossMonthBoundaryWithoutSwitchingEditionOfSameStyle() {
+        val last = LocalDate.of(2026, 11, 30)
+        val next = last.plusDays(1)
+        val outfits = listOf("1-a" to "《1》 深色衣服 A", "2-a" to "《2》 深色衣服 A", "2-b" to "浅色衣服")
+        val first = SceneRules.dailyOutfit(last, "example:daily_cool", outfits)
+        val following = SceneRules.dailyOutfit(next, "example:daily_cool", outfits)
+        assertNotEquals(first, following)
+        assertTrue(first == "2-b" || following == "2-b")
+        assertEquals(following, SceneRules.dailyOutfit(next, "example:daily_cool", outfits.reversed()))
+        assertEquals("2-b", SceneRules.dailyOutfit(next, "example:festival", outfits.takeLast(1)))
     }
     @Test fun optionalVisualMetadataDoesNotEnterSpokenText() {
         val reply = ChatReply.parse("""{"ja":"こんにちは。","zh":"你好。","visual":{"emotion":"happy","scene":"home","scene_changed":true}}""")

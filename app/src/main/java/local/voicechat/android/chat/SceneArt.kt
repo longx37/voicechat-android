@@ -34,27 +34,26 @@ object SceneArt {
         }
         return bitmap(context, name)
     }
-    private fun scene(context: Context, character: String): String {
+    private fun scene(context: Context, character: String, day: LocalDate = LocalDate.now()): String {
         val prefs = preferences(context)
-        return if (prefs.getString("scene-date:$character", "") == LocalDate.now().toString())
+        return if (prefs.getString("scene-date:$character", "") == day.toString())
             prefs.getString("scene:$character", "daily").orEmpty() else "daily"
     }
-    private fun selected(context: Context, character: String): String? {
+    private fun selected(context: Context, character: String, day: LocalDate): String? {
         val actor = actor(context, character) ?: return null
         val options = actor.optJSONObject("outfits") ?: return null
         val manual = outfit(context, character)
         if (options.has(manual)) return manual
-        val day = LocalDate.now()
-        val category = SceneRules.category(scene(context, character), day.monthValue)
+        val category = SceneRules.category(scene(context, character, day), day.monthValue)
         val ordinary = options.keys().asSequence().filter { !options.getJSONObject(it).optBoolean("special") }.sorted().toList()
         val candidates = ordinary.filter { options.getJSONObject(it).optString("category") == category }
             .ifEmpty { ordinary.filter { options.getJSONObject(it).optString("category") == "daily_cool" } }
-        if (candidates.isEmpty()) return actor.optString("default").takeIf(options::has)
-        return candidates[("$character:$day:$category".hashCode() and Int.MAX_VALUE) % candidates.size]
+        return SceneRules.dailyOutfit(day, "$character:$category", candidates.map { it to options.getJSONObject(it).optString("name", it) })
+            ?: actor.optString("default").takeIf { it in ordinary } ?: ordinary.firstOrNull()
     }
-    fun portrait(context: Context, character: String, expression: String): ImageBitmap? {
+    fun portrait(context: Context, character: String, expression: String, day: LocalDate = LocalDate.now()): ImageBitmap? {
         val actor = actor(context, character) ?: return null
-        val row = actor.optJSONObject("outfits")?.optJSONObject(selected(context, character).orEmpty()) ?: return null
+        val row = actor.optJSONObject("outfits")?.optJSONObject(selected(context, character, day).orEmpty()) ?: return null
         val pose = if (expression in setOf("k", "y", "j", "l")) "2" else "1"
         val sprites = row.optJSONObject("sprites") ?: return null
         return bitmap(context, sprites.optString("$pose-$expression", sprites.optString("1-a", sprites.optString("neutral"))))
