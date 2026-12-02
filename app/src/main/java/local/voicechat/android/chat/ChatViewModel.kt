@@ -34,6 +34,8 @@ data class ChatState(val name: String = "角色", val stage: String = "", val me
     val characterId: String = "", val characters: List<CharacterPack.Info> = emptyList(),
     val voices: List<ModelPacks.Pack> = emptyList(), val voiceId: String = "",
     val partialJa: String = "", val partialZh: String = "", val resourcesLoading: Boolean = true,
+    val awaitReplyVoice: Boolean = false,
+    val voiceRetryId: Long? = null,
     val portraitEnabled: Boolean = true,
     val dialogueTransparency: Int = 20, val inputTransparency: Int = 0, val historyTransparency: Int = 25,
     val loginBusy: Boolean = false, val subscriptionEmail: String = "",
@@ -57,7 +59,7 @@ class ChatViewModel @JvmOverloads constructor(
     private val preferences = context.getSharedPreferences("chat-ui", 0)
     private var profile = CharacterPack.load(context)
     private val mutable = MutableStateFlow(ChatState(name = profile.name, stage = profile.stage,
-        messages = database.messages(profile.id), draft = preferences.getString("draft", "").orEmpty(),
+        messages = database.messages(profile.id).filterNot { it.awaitingVoice }, draft = preferences.getString("draft", "").orEmpty(),
         model = runCatching { settings.load().model }.getOrDefault("").ifBlank { "未设置API" },
         autoSpeak = preferences.getBoolean("auto-speak", true), steps = preferences.getInt("steps", 40).let { if (it == 8) 8 else 40 },
         hasRestorePoint = ChatBackup.restorePoint(context).isFile, notesText = database.memory(profile.id).getString("notes"),
@@ -91,16 +93,28 @@ class ChatViewModel @JvmOverloads constructor(
         viewModelScope.launch { conversations.revision.collect { refresh() } }
         viewModelScope.launch {
             var previousReady = speechTasks.state.value.filter { it.status == VoiceJobStatus.READY }.map { it.id to it.output }.toSet()
+            var previousActive = activeMessageIds(speechTasks.state.value)
             speechTasks.state.collect { jobs ->
-                val active = jobs.firstOrNull { it.status == VoiceJobStatus.RUNNING }
-                    ?: jobs.lastOrNull { it.status == VoiceJobStatus.QUEUED }
-                val ready = jobs.filter { it.status == VoiceJobStatus.READY }.map { it.id to it.output }.toSet()
-                if (ready != previousReady) { refresh(); previousReady = ready }
-                mutable.update { it.copy(voiceBusy = active != null, letterAudio = audioFor(it.letter, jobs),
-                    status = active?.progress ?: if (it.voiceBusy) "语音任务已结束，可在历史记录中播放" else it.status) }
+                val active = jobs.any { it.status == VoiceJobStatus.QUEUED || it.status == VoiceJobStatus.RUNNING }
+                val activeMessages = activeMessageIds(jobs)
+                val readyJobs = jobs.filter { it.status == VoiceJobStatus.READY }
+                val ready = readyJobs.map { it.id to it.output }.toSet()
+                val completed = readyJobs.any { (it.id to it.output) !in previousReady &&
+                    (it.request.character.isEmpty() || it.request.character == profile.id) }
+                if (ready != previousReady || activeMessages != previousActive) refresh()
+                previousReady = ready
+                previousActive = activeMessages
+                mutable.update { it.copy(voiceBusy = active, letterAudio = audioFor(it.letter, jobs), status = when {
+                    completed -> "语音已生成"
+                    active && !it.voiceBusy -> ""
+                    else -> it.status
+                }) }
             }
         }
     }
+    private fun activeMessageIds(jobs: List<VoiceJob>): Set<Long> = jobs.asSequence()
+        .filter { it.status == VoiceJobStatus.QUEUED || it.status == VoiceJobStatus.RUNNING }
+        .mapNotNull { it.request.messageId }.toSet()
     fun config(provider: ApiProvider? = null) = runCatching { settings.load(provider ?: settings.active()) }.getOrElse { ApiConfig(provider ?: settings.active()) }.let {
         if (it.provider == ApiProvider.CHATGPT) it.copy(supportedEfforts = auth.efforts(it.model)) else it
     }
@@ -310,8 +324,12 @@ class ChatViewModel @JvmOverloads constructor(
     fun resetMemory() { if (state.value.busy) return; database.resetMemory(profile.id); mutable.update { it.copy(status = "自动记忆已清除；聊天记录保留，旧对话不再自动带入") } }
     private fun refresh() {
         if (!disposed && !(state.value.busy && maintenance != null)) mutable.update {
+            val rows = database.messages(profile.id)
+            val active = activeMessageIds(speechTasks.state.value)
             it.copy(name = profile.name, stage = profile.stage, characterId = profile.id,
-                messages = database.messages(profile.id), notesText = database.memory(profile.id).getString("notes"),
+                messages = rows.filterNot { it.awaitingVoice },
+                voiceRetryId = rows.lastOrNull { row -> row.awaitingVoice && row.id !in active }?.id,
+                notesText = database.memory(profile.id).getString("notes"),
                 bond = database.stories.bond(DailyStories.scope(profile), includeChanges = true))
         }
     }
@@ -445,25 +463,46 @@ class ChatViewModel @JvmOverloads constructor(
         val character = profile
         val story = state.value.letterTalk
         val relationship = state.value.relationshipTalk
+        val awaitVoice = state.value.autoSpeak && ModelPacks.voiceReady(context)
         network = viewModelScope.launch {
-            mutable.update { it.copy(busy = true, letterAutoplay = null, status = if (retryId == null) "正在回复…" else "正在重试回复…") }
+            mutable.update { it.copy(busy = true, awaitReplyVoice = awaitVoice, letterAutoplay = null,
+                status = if (awaitVoice) "" else if (retryId == null) "正在回复…" else "正在重试回复…") }
             try {
                 val config = settings.load().validated()
                 require(config.model.isNotBlank()) { "请在设置中选择或填写模型ID" }
-                val result = conversations.send(character, config, text, retryId, story, relationship) {
+                val result = conversations.send(character, config, text, retryId, story, relationship, awaitVoice) {
                     withContext(Dispatchers.Main) { if (retryId == null) edit(""); refresh() }
                 }
                 refresh()
-                mutable.update { it.copy(status = "回复完成", model = result.model, letterIntro = null) }
-                if (state.value.autoSpeak && ModelPacks.voiceReady(context)) speak(result.messageId, automatic = true)
+                mutable.update { it.copy(status = if (awaitVoice) "" else "回复完成", model = result.model, letterIntro = null) }
+                if (awaitVoice) speak(result.messageId, automatic = true)
             } catch (e: CancellationException) { mutable.update { it.copy(status = "已取消"); }; refresh(); throw e }
             catch (e: Exception) { refresh(); mutable.update { it.copy(status = e.message ?: "回复失败，可在原消息处重试") } }
-            finally { mutable.update { it.copy(busy = false) } }
+            finally {
+                mutable.update { it.copy(busy = false, awaitReplyVoice = false) }
+                refresh()
+            }
+        }
+    }
+    fun retryVoiceReply() {
+        if (state.value.busy || maintenance != null) return
+        val id = state.value.voiceRetryId ?: return
+        val signature = ModelPacks.selected(context)
+        val old = speechTasks.state.value.firstOrNull {
+            it.request.messageId == id && it.request.modelSignature == signature &&
+                (it.status == VoiceJobStatus.FAILED || it.status == VoiceJobStatus.CANCELLED)
+        }
+        try {
+            if (old != null) speechTasks.retry(old.id) else speak(id, automatic = true)
+            refresh()
+        } catch (error: Exception) {
+            mutable.update { it.copy(status = error.message ?: "语音任务启动失败") }
         }
     }
     fun speak(id: Long, automatic: Boolean = false) {
         if (maintenance != null) return
-        val row = state.value.messages.firstOrNull { it.id == id && it.role == "assistant" } ?: return
+        val rows = if (automatic) database.messages(profile.id) else state.value.messages
+        val row = rows.firstOrNull { it.id == id && it.role == "assistant" } ?: return
         if (!automatic) {
             playbackRequest?.cancel()
             playbackFeedback("")

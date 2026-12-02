@@ -13,7 +13,6 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
-import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -30,7 +29,6 @@ class SpeechService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val tasks get() = SpeechTasks.get(this)
     private var wakeLock: PowerManager.WakeLock? = null
-    private var lastNotification = 0L
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onCreate() {
         super.onCreate()
@@ -54,13 +52,8 @@ class SpeechService : Service() {
         scope.launch {
             try {
                 tasks.processQueue { job ->
-                    val now = SystemClock.elapsedRealtime()
-                    if (now - lastNotification >= 750 || job.status != VoiceJobStatus.RUNNING) {
-                        lastNotification = now
-                        postNotification(NOTIFICATION, notification(job.progress))
-                        if (job.status == VoiceJobStatus.READY && !(application as VoiceChatApplication).isVisible) {
-                            postNotification(COMPLETED, notification("语音已保存，点击返回应用播放", true))
-                        }
+                    if (job.status == VoiceJobStatus.READY && !(application as VoiceChatApplication).isVisible) {
+                        postNotification(COMPLETED, notification("语音已生成，点击返回应用播放", true))
                     }
                 }
             } finally {

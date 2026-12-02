@@ -34,7 +34,7 @@ class ConversationEngine(context: Context,
         try { action() } finally { mutex.unlock(); changes.update { it + 1 } }
     }
     suspend fun send(character: CharacterPack, config: ApiConfig, text: String, retryId: Long? = null,
-        letterDay: LocalDate? = null, relationshipTalk: Boolean = false,
+        letterDay: LocalDate? = null, relationshipTalk: Boolean = false, awaitVoice: Boolean = false,
         submitted: suspend () -> Unit = {}): Result = withContext(dispatcher) {
         check(mutex.tryLock()) { "已有回复正在生成，请等待或停止后再发送" }
         val store = ChatStore(context)
@@ -64,7 +64,7 @@ class ConversationEngine(context: Context,
                     }
                 }, subscription = ChatGptAuth(context)).reply(valid, instructions, timed.messages)
             currentCoroutineContext().ensureActive()
-            val messageId = store.completeTurn(character.id, turn, result, timed.messages, scope)
+            val messageId = store.completeTurn(character.id, turn, result, timed.messages, scope, awaitVoice = awaitVoice)
             runCatching { SceneArt.completed(context, character.id, messageId, turn.text, result.reply) }
             Result(messageId, result.model)
         } catch (cancelled: CancellationException) {

@@ -9,10 +9,11 @@ import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
 
-class ChatStore(context: Context) : SQLiteOpenHelper(context, "chat.sqlite3", null, 4) {
+class ChatStore(context: Context) : SQLiteOpenHelper(context, "chat.sqlite3", null, 5) {
+    private val messageColumns = "id,role,text,translation,audio,model,created,delivery,delivery_error,reply_to,voice_tone,awaiting_voice"
     internal val stories get() = StoryStore(writableDatabase)
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE messages(id INTEGER PRIMARY KEY AUTOINCREMENT, character TEXT NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL, translation TEXT NOT NULL, audio TEXT, model TEXT NOT NULL, created INTEGER NOT NULL, delivery TEXT NOT NULL DEFAULT 'SENT', delivery_error TEXT NOT NULL DEFAULT '', attempt TEXT NOT NULL DEFAULT '', reply_to INTEGER, voice_tone TEXT NOT NULL DEFAULT 'natural')")
+        db.execSQL("CREATE TABLE messages(id INTEGER PRIMARY KEY AUTOINCREMENT, character TEXT NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL, translation TEXT NOT NULL, audio TEXT, model TEXT NOT NULL, created INTEGER NOT NULL, delivery TEXT NOT NULL DEFAULT 'SENT', delivery_error TEXT NOT NULL DEFAULT '', attempt TEXT NOT NULL DEFAULT '', reply_to INTEGER, voice_tone TEXT NOT NULL DEFAULT 'natural', awaiting_voice INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE INDEX message_character ON messages(character,id)")
         db.execSQL("CREATE UNIQUE INDEX one_reply_per_turn ON messages(reply_to) WHERE reply_to IS NOT NULL")
         db.execSQL("CREATE TABLE memory(character TEXT PRIMARY KEY, summary TEXT NOT NULL DEFAULT '', summary_ms INTEGER NOT NULL DEFAULT 0, notes TEXT NOT NULL DEFAULT '', boundary INTEGER NOT NULL DEFAULT 0)")
@@ -29,19 +30,21 @@ class ChatStore(context: Context) : SQLiteOpenHelper(context, "chat.sqlite3", nu
         }
         if (old < 3) StoryStore.create(db)
         if (old < 4) db.execSQL("ALTER TABLE messages ADD COLUMN voice_tone TEXT NOT NULL DEFAULT 'natural'")
+        if (old < 5) db.execSQL("ALTER TABLE messages ADD COLUMN awaiting_voice INTEGER NOT NULL DEFAULT 0")
     }
     private fun message(cursor: Cursor) = ChatMessage(cursor.getLong(0), cursor.getString(1), cursor.getString(2), cursor.getString(3),
         if (cursor.isNull(4)) null else cursor.getString(4), cursor.getString(5), cursor.getLong(6),
-        Delivery.valueOf(cursor.getString(7)), cursor.getString(8), if (cursor.isNull(9)) null else cursor.getLong(9), cursor.getString(10))
+        Delivery.valueOf(cursor.getString(7)), cursor.getString(8), if (cursor.isNull(9)) null else cursor.getLong(9),
+        cursor.getString(10), cursor.getInt(11) != 0)
     fun messages(character: String): List<ChatMessage> {
         val rows = ArrayList<ChatMessage>()
-        readableDatabase.rawQuery("SELECT id,role,text,translation,audio,model,created,delivery,delivery_error,reply_to,voice_tone FROM (SELECT * FROM messages WHERE character=? ORDER BY id DESC LIMIT 300) ORDER BY id", arrayOf(character)).use {
+        readableDatabase.rawQuery("SELECT $messageColumns FROM (SELECT * FROM messages WHERE character=? ORDER BY id DESC LIMIT 300) ORDER BY id", arrayOf(character)).use {
             while (it.moveToNext()) rows.add(message(it))
         }
         return rows
     }
     fun replyFor(character: String, id: Long): ChatMessage? = readableDatabase.rawQuery(
-        "SELECT id,role,text,translation,audio,model,created,delivery,delivery_error,reply_to,voice_tone FROM messages WHERE reply_to=? AND character=?", arrayOf(id.toString(), character)).use {
+        "SELECT $messageColumns FROM messages WHERE reply_to=? AND character=?", arrayOf(id.toString(), character)).use {
         if (it.moveToFirst()) message(it) else null
     }
     fun beginTurn(character: String, text: String, retryId: Long?, storyScope: String? = null,
@@ -73,13 +76,14 @@ class ChatStore(context: Context) : SQLiteOpenHelper(context, "chat.sqlite3", nu
             "id=? AND attempt=? AND delivery='PENDING'", arrayOf(ticket.id.toString(), ticket.attempt)) == 1
     }
     fun completeTurn(character: String, ticket: TurnTicket, result: ChatApi.Result, history: List<ChatMessage>,
-        storyScope: String? = null, day: java.time.LocalDate = java.time.LocalDate.now()): Long {
+        storyScope: String? = null, day: java.time.LocalDate = java.time.LocalDate.now(), awaitVoice: Boolean = false): Long {
         writableDatabase.beginTransaction()
         try {
             check(endTurn(ticket, Delivery.SENT)) { "请求已结束，回复不能重复保存" }
             val id = add(character, "assistant", result.reply.ja, result.reply.zh, result.model)
             writableDatabase.update("messages", ContentValues().apply {
                 put("reply_to", ticket.id); put("voice_tone", ChatVoiceTone.normalize(result.reply.voiceTone))
+                put("awaiting_voice", if (awaitVoice) 1 else 0)
             }, "id=?", arrayOf(id.toString()))
             updateMemory(character, result.reply.memory, history)
             if (storyScope != null) stories.record(storyScope, ticket, result.reply, history, day)
@@ -95,7 +99,9 @@ class ChatStore(context: Context) : SQLiteOpenHelper(context, "chat.sqlite3", nu
             put("character", character); put("role", role); put("text", text); put("translation", translation)
             put("model", model); put("created", System.currentTimeMillis())
         })
-    fun attachAudio(id: Long, name: String) { writableDatabase.update("messages", ContentValues().apply { put("audio", name) }, "id=?", arrayOf(id.toString())) }
+    fun attachAudio(id: Long, name: String) {
+        writableDatabase.update("messages", ContentValues().apply { put("audio", name); put("awaiting_voice", 0) }, "id=?", arrayOf(id.toString()))
+    }
     fun detachAudio(path: String) { writableDatabase.execSQL("UPDATE messages SET audio=NULL WHERE audio=?", arrayOf(path)) }
     fun audioReferences(): Map<String, ChatMessage> {
         val rows = HashMap<String, ChatMessage>()

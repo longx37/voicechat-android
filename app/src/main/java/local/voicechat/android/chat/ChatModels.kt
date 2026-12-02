@@ -8,7 +8,8 @@ import java.time.ZoneId
 enum class Delivery { SENT, PENDING, FAILED, CANCELLED }
 data class ChatMessage(val id: Long, val role: String, val text: String, val translation: String,
     val audio: String?, val model: String, val created: Long, val delivery: Delivery = Delivery.SENT,
-    val deliveryError: String = "", val replyTo: Long? = null, val voiceTone: String = ChatVoiceTone.NATURAL)
+    val deliveryError: String = "", val replyTo: Long? = null, val voiceTone: String = ChatVoiceTone.NATURAL,
+    val awaitingVoice: Boolean = false)
 data class TurnTicket(val id: Long, val attempt: String, val text: String)
 
 data class ChatReply(val ja: String, val zh: String, val memory: JSONObject?, val visual: SceneCue = SceneCue(),

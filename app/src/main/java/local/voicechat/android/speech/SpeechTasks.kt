@@ -150,7 +150,7 @@ class SpeechTasks(
                                         VoiceJobKind.BENCHMARK -> BenchmarkEngine.synthesize(context, job.request.steps, progress, checkpoint, expectedModel)
                                         else -> VoiceEngine.synthesizePersistent(context, job.request.spoken, job.request.steps,
                                             progress, checkpoint, expectedModel, job.request.referencePreset, job.request.seed) { part, index ->
-                                            if (canAutoplay(job) &&
+                                            if (job.request.kind != VoiceJobKind.CHAT && canAutoplay(job) &&
                                                 store.get(job.id)?.status == VoiceJobStatus.RUNNING) {
                                                 val directory = File(context.cacheDir, "speech-preview").apply { mkdirs() }
                                                 val file = File(directory, "${job.id}-$index.wav")
@@ -197,7 +197,8 @@ class SpeechTasks(
                     refresh()
                     val finished = store.get(job.id)!!
                     onProgress(finished)
-                    if (restoredOutput == null && !restoredParts && !partialPlayback && canAutoplay(job)) {
+                    if ((job.request.kind == VoiceJobKind.CHAT || (restoredOutput == null && !restoredParts)) &&
+                        !partialPlayback && canAutoplay(job)) {
                         withContext(Dispatchers.Main) {
                             if (player.revision == playbackRevision && canAutoplay(job)) {
                                 runCatching { play(finished, automatic = true) }

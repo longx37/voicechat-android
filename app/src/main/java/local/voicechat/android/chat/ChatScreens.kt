@@ -214,9 +214,10 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
                     Column(Modifier.padding(if (landscape) 9.dp else 12.dp).heightIn(max = if (landscape) 105.dp else 220.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(if (landscape) 3.dp else 6.dp)) {
                         Text(state.name, color = MaterialTheme.colorScheme.primary, fontSize = if (landscape) 12.sp else 14.sp, lineHeight = if (landscape) 16.sp else 20.sp)
                         val latest = state.messages.lastOrNull { it.role == "assistant" }
-                        val live = state.busy && state.partialJa.isNotBlank()
+                        val live = state.busy && !state.awaitReplyVoice && state.partialJa.isNotBlank()
                         val intro = state.letter?.takeIf { letterPopup || it.day == state.letterIntro }
-                        val ja = if (live) state.partialJa else intro?.ja ?: latest?.text ?: "配置API并导入角色设定后，就可以开始聊天。"
+                        val ja = if (live) state.partialJa else intro?.ja ?: latest?.text
+                            ?: if (state.busy || state.voiceBusy || state.voiceRetryId != null) "" else "配置API并导入角色设定后，就可以开始聊天。"
                         val zh = if (live) state.partialZh else intro?.zh ?: latest?.translation.orEmpty()
                         Text(ja, fontSize = if (landscape) 14.sp else 17.sp, lineHeight = if (landscape) 19.sp else 25.sp)
                         if (zh.isNotBlank()) Text(zh, color = Color(0xFF897568), fontSize = if (landscape) 11.sp else 13.sp, lineHeight = if (landscape) 16.sp else 20.sp)
@@ -262,6 +263,7 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
                 else GameIcon(if (canRetry) "↻" else "▷", if (canRetry) "重试回复" else "发送", !state.busy && (canRetry || state.draft.isNotBlank()), sendAction)
             }
             if (state.status.isNotBlank()) Text(state.status, fontSize = if (landscape) 10.sp else 11.sp, lineHeight = if (landscape) 14.sp else 16.sp, color = Color(0xFF665348))
+            if (!state.busy && state.voiceRetryId != null) TextButton(onClick = model::retryVoiceReply) { Text("重试语音") }
         }
         }
         if (!uiVisible) Box(Modifier.fillMaxSize().testTag("show-ui-overlay")
@@ -393,22 +395,13 @@ private fun StoryPanel(state: ChatState, panel: String, model: ChatViewModel, cl
                             Text(if (next == BondStage.PARTNER) "继续做朋友" else "以后再聊")
                         }
                     }
-                } else if (bond.growth) {
-                    bond.stage.next?.let { Text("${it.threshold} 分可开启关系话题", style = MaterialTheme.typography.bodySmall) }
-                }
-                Text("最近变化", style = MaterialTheme.typography.titleMedium)
-                if (bond.changes.isEmpty()) Text("还没有好感度变化")
-                for (change in bond.changes) {
-                    Text("${if (change.delta > 0) "+" else ""}${change.delta} · ${change.reason}")
                 }
                 if (bond.memories.isNotEmpty()) {
                     Text("共同经历", style = MaterialTheme.typography.titleMedium)
                     for (memory in bond.memories) {
                         Text("${memory.day} · ${memory.title}", style = MaterialTheme.typography.bodySmall)
-                        Text(memory.summary)
                     }
                 }
-                Text("每天最多增加 25 分、减少 15 分。离线、拒绝邀约和意见不同都不扣分。", style = MaterialTheme.typography.bodySmall)
             }
         }
     }

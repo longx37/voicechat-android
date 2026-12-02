@@ -128,7 +128,8 @@ class ConversationEngineTest {
             assertEquals(Delivery.SENT, message.delivery)
             assertEquals("备注", db.memory("example").getString("notes"))
             assertEquals("natural", message.voiceTone)
-            assertEquals(4, db.readableDatabase.version)
+            assertFalse(message.awaitingVoice)
+            assertEquals(5, db.readableDatabase.version)
         }
     }
 

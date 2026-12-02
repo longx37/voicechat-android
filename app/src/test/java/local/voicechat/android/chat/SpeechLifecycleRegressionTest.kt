@@ -15,6 +15,8 @@ import kotlinx.coroutines.sync.withLock
 import local.voicechat.android.speech.VoiceEngine
 import local.voicechat.android.FakeSpeechService
 import local.voicechat.android.speech.SpeechRenderer
+import local.voicechat.android.speech.VoiceRequest
+import local.voicechat.android.speech.VoiceJobKind
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.*
@@ -92,5 +94,37 @@ class SpeechLifecycleRegressionTest {
         gate.complete(Unit)
         repeat(10) { shadowOf(Looper.getMainLooper()).idle(); kotlinx.coroutines.yield() }
         assertEquals("The same message was synthesized twice", 1, calls)
+    }
+    @Test fun autoSpokenReplyStaysHiddenUntilAudioIsReady() = runBlocking {
+        val hiddenId = awaitVoice()
+        val (screen, _) = screen()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(screen.state.value.messages.none { it.id == hiddenId })
+        assertFalse(screen.state.value.status.contains("1/40"))
+        gate.complete(Unit)
+        repeat(10) { shadowOf(Looper.getMainLooper()).idle(); kotlinx.coroutines.yield() }
+        val reply = screen.state.value.messages.single { it.id == hiddenId }
+        assertNotNull(reply.audio)
+        assertEquals("语音已生成", screen.state.value.status)
+    }
+    @Test fun stoppingAnAutoSpokenReplyKeepsItsTextHiddenAndAllowsRetry() {
+        val hiddenId = awaitVoice()
+        val (screen, _) = screen()
+        shadowOf(Looper.getMainLooper()).idle()
+        screen.cancel()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(screen.state.value.messages.none { it.id == hiddenId })
+        assertEquals(hiddenId, screen.state.value.voiceRetryId)
+    }
+    private fun awaitVoice(): Long {
+        val db = ChatStore(app)
+        val id = try {
+            val turn = db.beginTurn("default", "你好", null)
+            db.completeTurn("default", turn, ChatApi.Result(ChatReply("おはよう。", "早上好。", null), "example"),
+                db.messages("default"), awaitVoice = true)
+        } finally { db.close() }
+        service.tasks.submit(VoiceRequest("chat:$id", VoiceJobKind.CHAT, "おはよう。", "おはよう。",
+            character = "default", messageId = id))
+        return id
     }
 }
