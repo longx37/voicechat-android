@@ -1,6 +1,6 @@
 # VoiceChat Android
 
-Kotlin、Jetpack Compose 与 ONNX Runtime 实现的安卓聊天和本地语音原型。当前开发版为0.7.7-preview，尚未完成跨设备兼容性验证。
+Kotlin、Jetpack Compose 与 ONNX Runtime 实现的安卓聊天和本地语音原型。当前开发版为0.7.8-preview，尚未完成跨设备兼容性验证。
 
 0.7.7 统一好感度评分格式。模型漏填评分时，一天内首次合格的交流可累积 1 点熟悉度。
 
@@ -171,6 +171,8 @@ python tools/create_tokenizer_cases.py
 ```
 
 验证通过后生成`dist/voice-local.zip`。完整原精度包约2.93GB，导入时还需要解压空间，建议预留至少10GB存储。`verification.json`记录电脑数值对照，不替代实机听音。
+
+新版包以 `reference_audio` 作为「自然」参考音，可用 `reference_presets` 添加 `gentle`（轻柔）和 `bright`（轻快）两段同一说话人的干净录音。这些录音共享一套模型权重。导入后，在「设置 → 语音 → 语音测试与模型导入」选择参考音，用相同台词和步数试听。该页面的多参考音试听固定随机种子。聊天仍使用自然参考音，格式 2 的旧包可继续使用。
 
 固定句对照仍可使用不带`--free-text`的导出方式，再运行`tools/verify_benchmark.py --render`。扩散保持原版`0.999 → 0`降序时间及独立CFG。
 

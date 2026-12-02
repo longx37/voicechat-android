@@ -10,8 +10,8 @@ android {
         applicationId = "local.voicechat.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 25
-        versionName = "0.7.7-preview"
+        versionCode = 26
+        versionName = "0.7.8-preview"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += "arm64-v8a" }
     }

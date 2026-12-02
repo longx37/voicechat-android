@@ -24,6 +24,7 @@ import local.voicechat.android.chat.ChatViewModel
 import local.voicechat.android.chat.GameChatScreen
 import local.voicechat.android.chat.ChatSettingsScreen
 import local.voicechat.android.speech.BenchmarkEngine
+import local.voicechat.android.speech.ModelPacks
 import local.voicechat.android.speech.VoiceFilesScreen
 import local.voicechat.android.speech.VoiceFilesViewModel
 import android.Manifest
@@ -113,6 +114,15 @@ class MainActivity : ComponentActivity() {
                 OutlinedTextField(value = state.inputText, onValueChange = controller::editText,
                     enabled = !state.busy, modifier = Modifier.fillMaxWidth(), minLines = 3, maxLines = 6,
                     label = { Text("要朗读的日文") }, supportingText = { Text("长文自动分段，按模型包的单段范围生成。输入会保存在本机。") })
+                if (state.references.size > 1) {
+                    Text("试听参考音")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (preset in state.references) {
+                            FilterChip(selected = state.referencePreset == preset, onClick = { controller.selectReference(preset) },
+                                enabled = !state.busy, label = { Text(ModelPacks.referenceLabels.getValue(preset)) })
+                        }
+                    }
+                }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 FilterChip(selected = state.steps == 8, onClick = { controller.selectSteps(8) }, enabled = !state.busy, label = { Text("快速8步") })

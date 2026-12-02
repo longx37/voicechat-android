@@ -7,6 +7,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
 import local.voicechat.android.speech.ModelPacks
 import local.voicechat.android.speech.VoiceEngine
+import local.voicechat.android.speech.VoiceResults
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -16,6 +17,32 @@ import java.io.File
 /** Uses a locally supplied pack; never writes or exports the owner's results. */
 @RunWith(AndroidJUnit4::class)
 class LocalVoiceDeviceTest {
+    @Test fun rendersReferenceComparison() = runBlocking {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val incoming = File(context.filesDir, "incoming-voice.zip")
+        if (incoming.isFile) {
+            ModelPacks.import(context, Uri.fromFile(incoming))
+            check(incoming.delete())
+        }
+        val presets = ModelPacks.references(context)
+        assertTrue("Install a pack with multiple references", presets.size > 1)
+        val output = File(context.cacheDir, "reference-audition").apply { mkdirs() }
+        val text = "今日は、いい天気ですね。"
+        for (preset in presets) {
+            val speech = VoiceEngine.synthesizePersistent(context, text, 40, { message ->
+                instrumentation.sendStatus(2, Bundle().apply { putString("voice_progress", "$preset: $message") })
+            }, null, ModelPacks.selected(context), preset, 42L)
+            assertEquals(preset, speech.report.getString("reference_preset"))
+            assertEquals(42L, speech.report.getLong("seed"))
+            assertTrue(speech.samples.any { kotlin.math.abs(it) > .001f })
+            val temporary = File(output, "$preset.tmp")
+            VoiceResults.writeWave(temporary, speech.samples, speech.sampleRate)
+            check(temporary.renameTo(File(output, "$preset.wav")))
+            instrumentation.sendStatus(2, Bundle().apply { putString("audition_ready", preset) })
+        }
+    }
+
     @Test fun synthesizesDifferentTextEntirelyOnDevice() = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext

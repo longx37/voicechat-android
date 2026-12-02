@@ -49,11 +49,15 @@ class SpeechPerformanceProbeTest {
             addConfigEntry("session.intra_op.allow_spinning", "0")
         }
         val env = OrtEnvironment.getEnvironment()
+        val spec = JSONObject(File(directory, "manifest.json").readText())
         val selected = InstrumentationRegistry.getArguments().getString("candidates")?.split(",")?.toSet()
         val stages = InstrumentationRegistry.getArguments().getString("stages")?.split(",")?.toSet()
         emit(JSONObject().put("providers", OrtEnvironment.getAvailableProviders().toString()).put("runtime", env.version))
         SpeechExecution.mutex.withLock {
             VoiceRuntime.clearLocked()
+            val index = if (spec.getInt("schema") == 3)
+                OnnxTensor.createTensor(env, LongBuffer.wrap(longArrayOf(0)), longArrayOf(1)) else null
+            val referenceInputs = if (index == null) emptyMap() else mapOf("reference_index" to index)
             try {
                 val tokenStart = SystemClock.elapsedRealtime()
                 val tokenizer = VoiceTokenizer.load(directory)
@@ -63,8 +67,7 @@ class SpeechPerformanceProbeTest {
                 val conditions = options().use { configuration ->
                     env.createSession(File(directory, "frontend.onnx").absolutePath, configuration).use { frontend ->
                         OnnxTensor.createTensor(env, LongBuffer.wrap(encoded.ids), longArrayOf(1, encoded.ids.size.toLong())).use { ids ->
-                            frontend.run(mapOf("input_ids" to ids)).use { result ->
-                                val spec = JSONObject(File(directory, "manifest.json").readText())
+                            frontend.run(referenceInputs + ("input_ids" to ids)).use { result ->
                                 VoiceConditioning.copy(env, result, spec.getInt("text_kv_count"))
                             }
                         }
@@ -72,7 +75,6 @@ class SpeechPerformanceProbeTest {
                 }
                 conditions.use {
                                 val frames = expm1(conditions.duration).roundToInt()
-                                val spec = JSONObject(File(directory, "manifest.json").readText())
                                 val dimension = spec.getInt("latent_dim")
                                 val shape = longArrayOf(1, frames.toLong(), dimension.toLong())
                                 val random = Random(42)
@@ -126,7 +128,7 @@ class SpeechPerformanceProbeTest {
                                     }
                                     emit(row.put("thermal_end", thermal()))
                                 }
-                                val kv = conditions.inputs
+                                val kv = conditions.inputs + referenceInputs
                                 val expanded = FloatArray(latent.size * 3).also { values -> repeat(3) { latent.copyInto(values, it * latent.size) } }
                                 OnnxTensor.createTensor(env, FloatBuffer.wrap(expanded), shape.clone().apply { this[0] = 3 }).use { x ->
                                     OnnxTensor.createTensor(env, FloatBuffer.wrap(FloatArray(3) { .75f }), longArrayOf(3)).use { t ->
@@ -158,6 +160,7 @@ class SpeechPerformanceProbeTest {
                                 }
                 }
             } finally {
+                index?.close()
                 VoiceRuntime.clearLocked()
                 check(temporary.canonicalFile.parentFile == context.cacheDir.canonicalFile)
                 temporary.deleteRecursively()

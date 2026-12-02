@@ -148,7 +148,8 @@ class SpeechTasks(
                                 renderer?.invoke(job.request, checkpoint, progress)
                                     ?: when (job.request.kind) {
                                         VoiceJobKind.BENCHMARK -> BenchmarkEngine.synthesize(context, job.request.steps, progress, checkpoint, expectedModel)
-                                        else -> VoiceEngine.synthesizePersistent(context, job.request.spoken, job.request.steps, progress, checkpoint, expectedModel) { part, index ->
+                                        else -> VoiceEngine.synthesizePersistent(context, job.request.spoken, job.request.steps,
+                                            progress, checkpoint, expectedModel, job.request.referencePreset, job.request.seed) { part, index ->
                                             if (canAutoplay(job) &&
                                                 store.get(job.id)?.status == VoiceJobStatus.RUNNING) {
                                                 val directory = File(context.cacheDir, "speech-preview").apply { mkdirs() }

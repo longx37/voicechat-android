@@ -36,6 +36,7 @@ def main():
     assert source != output
     manifest = json.loads((source/'manifest.json').read_text(encoding='utf-8'))
     assert manifest['kind'] == 'free_text_tts'
+    reference_input = {'reference_index': np.array([0], dtype=np.int64)} if manifest['schema'] == 3 else {}
     output.mkdir(parents=True, exist_ok=True)
     (output/'manifest.json').unlink(missing_ok=True)
     for name in ('denoiser.onnx',):
@@ -64,7 +65,7 @@ def main():
     checks = []
     for path in sorted(source.glob('case-*.npz')):
         fixture = np.load(path)
-        actual = frontend.run(None, {'input_ids': fixture['input_ids']})
+        actual = frontend.run(None, {'input_ids': fixture['input_ids'], **reference_input})
         expected_frames = float(np.expm1(fixture['output_0'][0]))
         frames = float(np.expm1(actual[0][0]))
         cosines = []
@@ -86,7 +87,7 @@ def main():
         errors = []
         for batch in (1, 3):
             actual = denoiser.run(None, {'x_t': np.tile(fixture['noise'], (batch, 1, 1)),
-                't': np.full(batch, .75, dtype=np.float32), **kv})[0]
+                't': np.full(batch, .75, dtype=np.float32), **kv, **reference_input})[0]
             reference = fixture[f'velocity_{batch}']
             error = float(np.sqrt(np.mean((actual-reference)**2)/np.mean(reference**2)))
             assert error < .1
@@ -102,7 +103,7 @@ def main():
             t = times[step]
             batch = 3 if t >= .5 else 1
             velocity = denoiser.run(None, {'x_t': np.tile(x, (batch, 1, 1)),
-                't': np.full(batch, t, dtype=np.float32), **kv})[0]
+                't': np.full(batch, t, dtype=np.float32), **kv, **reference_input})[0]
             v = velocity[:1]
             if batch == 3:
                 v = v+3*(velocity[:1]-velocity[1:2])+5*(velocity[:1]-velocity[2:3])

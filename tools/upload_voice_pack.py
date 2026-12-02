@@ -8,6 +8,7 @@ import hashlib
 from pathlib import Path
 import re
 import subprocess
+import time
 
 
 def main():
@@ -52,7 +53,12 @@ def main():
             subprocess.run([adb, 'exec-in', f"run-as {args.package} sh -c 'cat >> {remote}'"],
                            input=chunk, check=True, timeout=60)
             offset += len(chunk)
+            # Wireless adb can return before the remote cat finishes writing its last buffers.
+            deadline = time.monotonic() + 5
             actual_size = remote_size()
+            while actual_size < offset and time.monotonic() < deadline:
+                time.sleep(.2)
+                actual_size = remote_size()
             assert actual_size == offset, f'Interrupted at {actual_size} bytes. Run again to resume.'
             print(f'Uploaded {offset}/{size} bytes ({offset/size:.0%})', flush=True)
     actual = command('sha256sum', remote)

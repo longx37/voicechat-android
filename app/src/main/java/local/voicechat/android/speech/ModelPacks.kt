@@ -14,6 +14,20 @@ import java.util.zip.ZipInputStream
 import kotlin.coroutines.coroutineContext
 
 object ModelPacks {
+    val referenceLabels = mapOf("natural" to "自然", "gentle" to "轻柔", "bright" to "轻快")
+    fun references(manifest: JSONObject): List<String> = when (manifest.getInt("schema")) {
+        2 -> listOf("natural")
+        3 -> manifest.getJSONArray("reference_presets").let { presets ->
+            (0 until presets.length()).map(presets::getString).also { ids ->
+                require(ids.firstOrNull() == "natural" && ids.all(referenceLabels::containsKey) &&
+                    ids.size == ids.distinct().size) { "声音包参考音配置无效" }
+            }
+        }
+        else -> error("声音包导出格式不兼容")
+    }
+    fun references(context: Context): List<String> = runCatching {
+        references(JSONObject(File(voice(context), "manifest.json").readText()))
+    }.getOrDefault(listOf("natural"))
     data class Pack(val id: String, val name: String, val bytes: Long, val format: String)
     private fun prefs(context: Context) = context.getSharedPreferences("resources", 0)
     private fun legacy(context: Context) = File(context.filesDir, "voice")
@@ -98,7 +112,7 @@ object ModelPacks {
             val manifest = JSONObject(manifestFile.readText())
             val kind = manifest.getString("kind")
             require(kind in setOf("fixed_sentence_benchmark", "free_text_tts")) { "不支持的语音包类型" }
-            if (kind == "free_text_tts") require(manifest.getInt("schema") == 2) { "声音包导出格式不兼容" }
+            if (kind == "free_text_tts") references(manifest)
             val files = manifest.getJSONObject("files")
             val required = if (kind == "free_text_tts") listOf("frontend.onnx", "denoiser.onnx", "decoder.onnx",
                 "tokenizer.json", "tokenizer-meta.json") else listOf("denoiser.onnx", "decoder.onnx", "noise.bin")

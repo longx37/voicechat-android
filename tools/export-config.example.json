@@ -4,6 +4,7 @@
   "adapter": "C:/path/to/compatible-small-lora",
   "codec": "C:/path/to/Semantic-DACVAE-Japanese-32dim/weights.pth",
   "reference_audio": "C:/path/to/reference.wav",
+  "reference_presets": {},
   "text": "こんにちは。これは音声合成のテストです。",
   "spoken_text": "こんにちは。これは音声合成のテストです。",
   "hf_home": "C:/path/to/huggingface-cache",

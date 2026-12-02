@@ -18,6 +18,7 @@ data class BenchmarkUiState(
     val status: String, val ready: Boolean, val busy: Boolean = false, val steps: Int = 40,
     val result: File? = null, val inputText: String = "こんにちは。今日はいい天気ですね。",
     val freeText: Boolean = false, val voiceAvailable: Boolean = false, val benchmarkAvailable: Boolean = false,
+    val references: List<String> = listOf("natural"), val referencePreset: String = "natural",
 )
 
 class BenchmarkViewModel @JvmOverloads constructor(
@@ -41,6 +42,7 @@ class BenchmarkViewModel @JvmOverloads constructor(
         }, ready = voiceReady || benchmarkReady, result = previous, freeText = voiceReady,
         voiceAvailable = voiceReady, benchmarkAvailable = benchmarkReady,
         inputText = preferences.getString("text", null) ?: "こんにちは。今日はいい天気ですね。",
+        references = ModelPacks.references(context),
     ))
     val state = mutableState.asStateFlow()
     private var importJob: Job? = null
@@ -67,6 +69,9 @@ class BenchmarkViewModel @JvmOverloads constructor(
     fun selectSteps(steps: Int) {
         if (!state.value.busy && steps in listOf(8, 40)) mutableState.update { it.copy(steps = steps) }
     }
+    fun selectReference(preset: String) {
+        mutableState.update { if (it.busy || preset !in it.references) it else it.copy(referencePreset = preset) }
+    }
     fun editText(text: String) {
         if (state.value.busy) return
         mutableState.update { it.copy(inputText = text) }
@@ -89,8 +94,10 @@ class BenchmarkViewModel @JvmOverloads constructor(
             } catch (error: Exception) { mutableState.update { it.copy(status = "导入失败：${error.message}") } }
             finally {
                 importing = false
+                val references = ModelPacks.references(context)
                 mutableState.update { it.copy(busy = tasks.state.value.any { job -> job.status in setOf(VoiceJobStatus.RUNNING, VoiceJobStatus.QUEUED) },
                     ready = if (it.freeText) ModelPacks.voiceReady(context) else BenchmarkEngine.ready(context),
+                    references = references, referencePreset = it.referencePreset.takeIf(references::contains) ?: "natural",
                     voiceAvailable = ModelPacks.voiceReady(context), benchmarkAvailable = BenchmarkEngine.ready(context)) }
             }
         }
@@ -100,9 +107,11 @@ class BenchmarkViewModel @JvmOverloads constructor(
         if (selected.busy || !selected.ready) return
         val kind = if (selected.freeText) VoiceJobKind.TEXT else VoiceJobKind.BENCHMARK
         val text = if (selected.freeText) selected.inputText else "固定句对照"
+        val preset = if (selected.freeText) selected.referencePreset else "natural"
+        val seed = 42L.takeIf { selected.freeText && selected.references.size > 1 }
         try {
-            tasks.submit(VoiceRequest("manual:" + GenerationCheckpoint.hash("$kind|${selected.steps}|$text"), kind,
-                text, text, selected.steps, autoplay = false), reuseReady = false)
+            tasks.submit(VoiceRequest("manual:" + GenerationCheckpoint.hash("$kind|${selected.steps}|$text|$preset"), kind,
+                text, text, selected.steps, autoplay = false, referencePreset = preset, seed = seed), reuseReady = false)
         } catch (error: Exception) { mutableState.update { it.copy(status = error.message ?: "语音任务启动失败") } }
     }
     fun cancel() { if (importing) importJob?.cancel() else tasks.cancelAll() }
@@ -112,10 +121,12 @@ class BenchmarkViewModel @JvmOverloads constructor(
     }
     fun refreshResults() {
         val voice = ModelPacks.voiceReady(context); val benchmark = BenchmarkEngine.ready(context)
+        val references = ModelPacks.references(context)
         mutableState.update {
             val freeText = if (voice && benchmark) it.freeText else voice
             it.copy(result = lastManual(tasks.state.value)?.let(tasks::file) ?: BenchmarkEngine.lastResult(context),
                 freeText = freeText, voiceAvailable = voice, benchmarkAvailable = benchmark,
+                references = references, referencePreset = it.referencePreset.takeIf(references::contains) ?: "natural",
                 ready = if (freeText) voice else benchmark)
         }
     }

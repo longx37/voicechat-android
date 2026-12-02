@@ -97,9 +97,13 @@ class TaskSafetyTest {
         assertEquals("chat-audio/7.wav", recovered.output)
         assertEquals(7L, recovered.request.messageId)
         assertEquals("", recovered.request.modelSignature)
+        assertEquals("natural", recovered.request.referencePreset)
+        assertNull(recovered.request.seed)
         assertEquals(VoiceJobStatus.READY, recovered.status)
-        assertEquals(2, db.readableDatabase.version)
-        assertNotNull(db.enqueue(request().copy(modelSignature = "new"), false) { false })
+        assertEquals(3, db.readableDatabase.version)
+        val job = db.enqueue(request().copy(modelSignature = "new", referencePreset = "gentle", seed = 42L), false) { false }
+        assertEquals("gentle", db.get(job.id)?.request?.referencePreset)
+        assertEquals(42L, db.get(job.id)?.request?.seed)
     }
     @Test fun cancelledPublishedFileIsHiddenAndClearedWithItsTaskCache() = runBlocking {
         val tasks = SpeechTasks(app, { _, _, _ -> sampleSpeech() }, {}, Dispatchers.Unconfined)

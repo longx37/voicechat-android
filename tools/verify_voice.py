@@ -17,10 +17,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--model-dir', type=Path, default=APP/'models/voice-local')
     parser.add_argument('--quick', action='store_true')
+    parser.add_argument('--archive', type=Path, default=APP/'dist/voice-local.zip')
     args = parser.parse_args()
     directory = args.model_dir.resolve()
     manifest = json.loads((directory/'manifest.json').read_text(encoding='utf-8'))
     assert manifest['kind'] == 'free_text_tts'
+    reference = {'reference_index': np.array([0], dtype=np.int64)} if manifest['schema'] == 3 else {}
     options = ort.SessionOptions()
     options.intra_op_num_threads = 4
     options.inter_op_num_threads = 1
@@ -32,7 +34,7 @@ def main():
     checks = []
     for path in sorted(directory.glob('case-*.npz')):
         source = np.load(path)
-        outputs = frontend.run(None, {'input_ids': source['input_ids']})
+        outputs = frontend.run(None, {'input_ids': source['input_ids'], **reference})
         errors = []
         for index, actual in enumerate(outputs):
             expected = source[f'output_{index}']
@@ -49,13 +51,21 @@ def main():
         errors = []
         for batch in (1, 3):
             inputs = {'x_t': np.tile(source['noise'], (batch, 1, 1)),
-                      't': np.full(batch, .75, dtype=np.float32), **kv}
+                      't': np.full(batch, .75, dtype=np.float32), **kv, **reference}
             actual = denoiser.run(None, inputs)[0]
             expected = source[f'velocity_{batch}']
             np.testing.assert_allclose(actual, expected, atol=5e-4, rtol=5e-4)
             errors.append(float(np.max(np.abs(actual-expected))))
         checks[index]['velocity_max_abs'] = max(errors)
         print('Denoiser', index, max(errors), flush=True)
+    if reference:
+        source, kv = cases[0]
+        outputs = [denoiser.run(None, {'x_t': source['noise'], 't': np.array([.75], dtype=np.float32),
+                    'reference_index': np.array([index], dtype=np.int64), **kv})[0]
+                   for index, _ in enumerate(manifest['reference_presets'])]
+        assert all(np.isfinite(value).all() for value in outputs)
+        assert all(not np.allclose(value, previous, atol=1e-5, rtol=1e-5)
+                   for index, value in enumerate(outputs) for previous in outputs[:index])
     rendered = []
     if not args.quick:
         times = (1-np.linspace(0, 1, 41, dtype=np.float32))*np.float32(.999)
@@ -68,7 +78,7 @@ def main():
                 t = times[step]
                 batch = 3 if t >= .5 else 1
                 velocity = denoiser.run(None, {'x_t': np.tile(x, (batch, 1, 1)),
-                    't': np.full(batch, t, dtype=np.float32), **kv})[0]
+                    't': np.full(batch, t, dtype=np.float32), **kv, **reference})[0]
                 v = velocity[:1]
                 if batch == 3:
                     v = v+3*(velocity[:1]-velocity[1:2])+5*(velocity[:1]-velocity[2:3])
@@ -108,7 +118,7 @@ def main():
                 digest.update(chunk)
             checksum = digest.hexdigest()
         assert checksum == spec['sha256'], name
-    output = APP/'dist/voice-local.zip'
+    output = args.archive
     output.parent.mkdir(exist_ok=True)
     with zipfile.ZipFile(output, 'w', compression=zipfile.ZIP_STORED, allowZip64=True) as archive:
         for name in ('manifest.json', 'verification.json', *manifest['files']):
