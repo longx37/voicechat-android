@@ -46,7 +46,6 @@ class GenerationCheckpoint(private val directory: File) {
             VoiceEngine.Speech(audio, row.getInt("rate"), row.getJSONObject("report"))
         }
     }
-    fun pending(parts: List<String>) { plan.put("pending", JSONArray(parts)); savePlan() }
     fun complete(part: VoiceEngine.Speech, remaining: List<String>) {
         val completed = plan.getJSONArray("completed")
         val file = AtomicFile(File(directory, "part-${completed.length()}.f32"))

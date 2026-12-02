@@ -14,17 +14,20 @@ import java.util.zip.ZipInputStream
 import kotlin.coroutines.coroutineContext
 
 object ModelPacks {
-    val referenceLabels = mapOf("natural" to "自然", "gentle" to "轻柔", "bright" to "轻快")
+    val referenceLabels = mapOf("natural" to "自然", "gentle" to "轻柔", "bright" to "轻快",
+        "concerned" to "关心", "shy" to "害羞", "playful" to "打趣", "serious" to "认真",
+        "surprised" to "惊讶", "happy" to "开心", "angry" to "生气", "sad" to "伤心")
     fun references(manifest: JSONObject): List<String> = when (manifest.getInt("schema")) {
         2 -> listOf("natural")
         3 -> manifest.getJSONArray("reference_presets").let { presets ->
             (0 until presets.length()).map(presets::getString).also { ids ->
-                require(ids.firstOrNull() == "natural" && ids.all(referenceLabels::containsKey) &&
+                require(ids.firstOrNull() == "natural" && ids.all { it.matches(REFERENCE_ID) } &&
                     ids.size == ids.distinct().size) { "声音包参考音配置无效" }
             }
         }
         else -> error("声音包导出格式不兼容")
     }
+    private val REFERENCE_ID = Regex("[a-z][a-z0-9_-]{0,31}")
     fun references(context: Context): List<String> = runCatching {
         references(JSONObject(File(voice(context), "manifest.json").readText()))
     }.getOrDefault(listOf("natural"))

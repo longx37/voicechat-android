@@ -25,12 +25,14 @@ class LocalVoiceDeviceTest {
             ModelPacks.import(context, Uri.fromFile(incoming))
             check(incoming.delete())
         }
-        val presets = ModelPacks.references(context)
-        assertTrue("Install a pack with multiple references", presets.size > 1)
+        val available = ModelPacks.references(context)
+        val presets = InstrumentationRegistry.getArguments().getString("presets")?.split(',') ?: available
+        val steps = InstrumentationRegistry.getArguments().getString("steps")?.toInt() ?: 40
+        assertTrue("Install a pack with the requested references", presets.size > 1 && available.containsAll(presets))
         val output = File(context.cacheDir, "reference-audition").apply { mkdirs() }
         val text = "今日は、いい天気ですね。"
         for (preset in presets) {
-            val speech = VoiceEngine.synthesizePersistent(context, text, 40, { message ->
+            val speech = VoiceEngine.synthesizePersistent(context, text, steps, { message ->
                 instrumentation.sendStatus(2, Bundle().apply { putString("voice_progress", "$preset: $message") })
             }, null, ModelPacks.selected(context), preset, 42L)
             assertEquals(preset, speech.report.getString("reference_preset"))

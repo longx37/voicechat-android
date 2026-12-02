@@ -45,6 +45,12 @@ def main():
                        'frontend_max_abs': max(errors), 'predicted_frames': float(np.expm1(outputs[0][0]))})
         print('Frontend', checks[-1], flush=True)
     assert len(cases) >= 3
+    if reference:
+        source, _ = cases[0]
+        for index, preset in enumerate(manifest['reference_presets']):
+            frames = frontend.run(['log_frames'], {'input_ids': source['input_ids'],
+                'reference_index': np.array([index], dtype=np.int64)})[0]
+            assert np.isfinite(frames).all() and (np.expm1(frames) > 0).all(), preset
     del frontend
     denoiser = session('denoiser.onnx')
     for index, (source, kv) in enumerate(cases):

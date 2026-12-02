@@ -117,11 +117,8 @@ class StreamingSpeechDeviceTest {
         putString("selftest_$name", "parts=${report.getInt("segment_count")}, streamed=${report.getInt("streamed_parts")}, first_ms=${report.optLong("first_playback_ms")}, total_ms=${report.getLong("total_ms")}")
     })
 
-    @Test fun longTextStartsPlayingBeforeCompletionAndDoesNotReplayTheCombinedFile() {
-        val smoke = InstrumentationRegistry.getArguments().getString("smoke") == "true"
-        val text = if (smoke) first + second else (first + second).repeat(3)
-        if (!smoke) assertTrue(SpeechChunks.split(VoiceTokenizer.normalize(text)).size >= 2)
-        val job = request(text, resumedParts = smoke)
+    @Test fun savedMultiPartJobPlaysBeforeCompletionAndDoesNotReplayTheCombinedFile() {
+        val job = request(first + second, resumedParts = true)
         // Select a different fixture pack after enqueueing: this task must keep its original weights.
         val otherManifest = JSONObject().put("kind", "free_text_tts").put("schema", 2).toString()
         val otherId = GenerationCheckpoint.hash(otherManifest)

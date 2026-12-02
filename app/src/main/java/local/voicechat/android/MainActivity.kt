@@ -88,6 +88,7 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
+    @OptIn(ExperimentalLayoutApi::class)
     private fun BenchmarkScreen() {
         val state by controller.state.collectAsState()
         LaunchedEffect(Unit) { controller.refreshResults() }
@@ -113,13 +114,13 @@ class MainActivity : ComponentActivity() {
             if (state.freeText) {
                 OutlinedTextField(value = state.inputText, onValueChange = controller::editText,
                     enabled = !state.busy, modifier = Modifier.fillMaxWidth(), minLines = 3, maxLines = 6,
-                    label = { Text("要朗读的日文") }, supportingText = { Text("长文自动分段，按模型包的单段范围生成。输入会保存在本机。") })
+                    label = { Text("要朗读的日文") }, supportingText = { Text("整段合成，语音最长约 30 秒。输入会保存在本机。") })
                 if (state.references.size > 1) {
                     Text("试听参考音")
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         for (preset in state.references) {
                             FilterChip(selected = state.referencePreset == preset, onClick = { controller.selectReference(preset) },
-                                enabled = !state.busy, label = { Text(ModelPacks.referenceLabels.getValue(preset)) })
+                                enabled = !state.busy, label = { Text(ModelPacks.referenceLabels[preset] ?: preset) })
                         }
                     }
                 }

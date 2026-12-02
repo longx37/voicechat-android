@@ -24,7 +24,11 @@ import kotlin.math.round
 
 object VoiceEngine {
     data class Speech(val samples: FloatArray, val sampleRate: Int, val report: JSONObject)
-    private class NeedsSplit : IllegalArgumentException("文字需要分段")
+    internal fun durationFrames(predictedFrames: Double, minFrames: Int, maxFrames: Int): Int {
+        require(predictedFrames.isFinite() && predictedFrames > 0) { "语音长度预测无效" }
+        require(1 <= minFrames && minFrames <= maxFrames && maxFrames <= 750) { "语音包的时长范围无效" }
+        return round(predictedFrames).toInt().coerceIn(minFrames, maxFrames)
+    }
 
     suspend fun generate(context: Context, text: String, steps: Int, progress: (String) -> Unit): File {
         val speech = synthesize(context, text, steps, progress)
@@ -45,7 +49,8 @@ object VoiceEngine {
         progress("正在准备语音…")
         SpeechExecution.mutex.withLock {
             val started = SystemClock.elapsedRealtime()
-            val initialParts = SpeechChunks.split(normalized).filter { it.isNotBlank() }
+            // New requests follow desktop's single utterance. Saved plans can still contain multiple parts.
+            val initialParts = listOf(normalized)
             val directory = if (expectedModel.isBlank()) ModelPacks.voice(context) else ModelPacks.resolve(context, expectedModel)
             val manifest = File(directory, "manifest.json").readText()
             val signature = GenerationCheckpoint.hash(manifest)
@@ -64,20 +69,14 @@ object VoiceEngine {
             while (pending.isNotEmpty()) {
                 coroutineContext.ensureActive()
                 val piece = pending.removeFirst()
-                try {
-                    val part = synthesizeSegment(context, directory, piece, steps, checkpoint, spec,
-                        referenceIndex, fixedSeed?.plus(parts.size)) { message ->
-                        progress("第${parts.size + 1}段：$message")
-                    }
-                    checkpoint?.complete(part, pending.toList())
-                    parts.add(part)
-                    if (firstSegmentMs == null) firstSegmentMs = SystemClock.elapsedRealtime() - started
-                    onPart(part, parts.lastIndex)
-                } catch (_: NeedsSplit) {
-                    val smaller = SpeechChunks.halve(piece)
-                    for (part in smaller.asReversed()) pending.addFirst(part)
-                    checkpoint?.pending(pending.toList())
+                val part = synthesizeSegment(context, directory, piece, steps, checkpoint, spec,
+                    referenceIndex, fixedSeed?.plus(parts.size)) { message ->
+                    progress("第${parts.size + 1}段：$message")
                 }
+                checkpoint?.complete(part, pending.toList())
+                parts.add(part)
+                if (firstSegmentMs == null) firstSegmentMs = SystemClock.elapsedRealtime() - started
+                onPart(part, parts.lastIndex)
             }
             val rate = parts.first().sampleRate
             val pause = (rate * .12).toInt()
@@ -141,9 +140,7 @@ object VoiceEngine {
                         observedPss = max(observedPss, Debug.getPss())
                         coroutineContext.ensureActive()
                         val prediction = expm1(conditions.duration)
-                        require(prediction.isFinite() && prediction > 0) { "语音长度预测无效" }
-                        if (prediction > spec.getInt("max_frames") + .5) throw NeedsSplit()
-                        val frames = round(prediction).toInt().coerceAtLeast(spec.getInt("min_frames"))
+                        val frames = durationFrames(prediction, spec.getInt("min_frames"), spec.getInt("max_frames"))
                         val dimension = spec.getInt("latent_dim")
                         require(frames in 1..750 && dimension in 1..128)
                         val shape = longArrayOf(1, frames.toLong(), dimension.toLong())

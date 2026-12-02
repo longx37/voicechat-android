@@ -6,6 +6,7 @@ New text, duration prediction, diffusion and decoding all run on the device.
 import json
 import math
 from pathlib import Path
+import re
 
 import numpy as np
 import torch
@@ -119,8 +120,8 @@ def export_free_text(runtime, out, config, real_rotary, digest):
     (out/'manifest.json').unlink(missing_ok=True)
     reference_paths = {'natural': config['reference_audio']}
     extras = config.get('reference_presets', {})
-    if any(key not in ('gentle', 'bright') for key in extras):
-        raise ValueError('reference_presets accepts gentle and bright; reference_audio supplies natural')
+    if 'natural' in extras or any(not re.fullmatch(r'[a-z][a-z0-9_-]{0,31}', key) for key in extras):
+        raise ValueError('reference_presets requires short preset IDs; reference_audio supplies natural')
     reference_paths.update(extras)
     references = [runtime._load_reference_latent(
         req=SamplingRequest(text='こんにちは。', ref_wav=path), batch_size=1, messages=[]
