@@ -10,9 +10,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.text.BasicTextField
 import android.graphics.BitmapFactory
@@ -46,7 +45,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -82,13 +83,19 @@ private fun GameControl(description: String, enabled: Boolean, modifier: Modifie
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun FullscreenControl(modifier: Modifier, onFullscreen: () -> Unit, onHideUi: () -> Unit) {
+private fun FullscreenControl(modifier: Modifier, onFullscreen: () -> Unit) {
     Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.small,
         modifier = modifier.semantics { contentDescription = "切换全屏" }
-            .combinedClickable(onClick = onFullscreen, onLongClickLabel = "隐藏界面", onLongClick = onHideUi)) {
+            .clickable(onClick = onFullscreen)) {
         Box(contentAlignment = Alignment.Center) { Text("⛶", color = MaterialTheme.colorScheme.onSecondaryContainer, fontSize = 20.sp) }
+    }
+}
+
+@Composable
+private fun StopGenerationControl(modifier: Modifier, action: () -> Unit) {
+    GameControl("停止生成", true, modifier, action) {
+        Box(Modifier.size(13.dp).background(LocalContentColor.current))
     }
 }
 
@@ -170,8 +177,14 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
                         .offset(y = maxHeight * if (landscape) .14f else .19f).testTag("character-portrait"))
             }
         }
+        if (uiVisible && !history && storyPanel.isEmpty() && !letterPopup) {
+            val hide by rememberUpdatedState(hideUi)
+            Box(Modifier.matchParentSize().testTag("scene-blank-area")
+                .semantics { onLongClick(label = "隐藏界面") { hide(); true } }
+                .pointerInput(Unit) { detectTapGestures(onLongPress = { hide() }) })
+        }
         if (uiVisible && !history && storyPanel.isEmpty()) Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
-        Row(Modifier.align(Alignment.TopEnd).padding(if (landscape) 10.dp else 16.dp),
+        Row(Modifier.align(Alignment.TopEnd).padding(if (landscape) 10.dp else 16.dp).pointerInput(Unit) {},
             horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             val buttonSize = Modifier.size(if (landscape) 28.dp else 40.dp)
             Box(buttonSize) {
@@ -186,7 +199,9 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
                 }
             }
         }
-        Column(Modifier.align(Alignment.BottomCenter).padding(if (landscape) 10.dp else 16.dp), verticalArrangement = Arrangement.spacedBy(if (landscape) 4.dp else 8.dp)) {
+        // Treat the entire control area as foreground, including the gaps between controls.
+        Column(Modifier.align(Alignment.BottomCenter).padding(if (landscape) 10.dp else 16.dp).pointerInput(Unit) {},
+            verticalArrangement = Arrangement.spacedBy(if (landscape) 4.dp else 8.dp)) {
             if (state.letterTalk != null || state.relationshipTalk) {
                 AssistChip(onClick = model::endStoryTalk, label = {
                     Text(if (state.relationshipTalk) "关系话题 ×" else "今日来信 · ${state.letter?.title.orEmpty()} ×")
@@ -213,8 +228,8 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
                         GameControl("⚙", "设置", !state.busy, Modifier.weight(1f).fillMaxHeight(), onSettings)
                     }
                     Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (state.busy || state.voiceBusy) GameControl("■", "停止生成", modifier = Modifier.weight(1f).fillMaxHeight(), action = model::cancel)
-                        else FullscreenControl(Modifier.weight(1f).fillMaxHeight(), onFullscreen, hideUi)
+                        if (state.busy || state.voiceBusy) StopGenerationControl(Modifier.weight(1f).fillMaxHeight(), model::cancel)
+                        else FullscreenControl(Modifier.weight(1f).fillMaxHeight(), onFullscreen)
                         GameControl("×", "退出", modifier = Modifier.weight(1f).fillMaxHeight(), action = onExit)
                     }
                 } else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -223,8 +238,8 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
                         GameIcon("⚙", "设置", !state.busy, onSettings)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (state.busy || state.voiceBusy) GameIcon("■", "停止生成", action = model::cancel)
-                        else FullscreenControl(Modifier.size(40.dp), onFullscreen, hideUi)
+                        if (state.busy || state.voiceBusy) StopGenerationControl(Modifier.size(40.dp), model::cancel)
+                        else FullscreenControl(Modifier.size(40.dp), onFullscreen)
                         GameIcon("×", "退出", action = onExit)
                     }
                 }
