@@ -1,6 +1,6 @@
 # VoiceChat Android
 
-Kotlin、Jetpack Compose 与 ONNX Runtime 实现的安卓聊天和本地语音原型。当前开发版为0.7.9-preview，尚未完成跨设备兼容性验证。
+Kotlin、Jetpack Compose 与 ONNX Runtime 实现的安卓聊天和本地语音原型。当前开发版为0.7.10-preview，尚未完成跨设备兼容性验证。
 
 0.7.7 统一好感度评分格式。模型漏填评分时，一天内首次合格的交流可累积 1 点熟悉度。
 
@@ -172,7 +172,7 @@ python tools/create_tokenizer_cases.py
 
 验证通过后生成`dist/voice-local.zip`。完整原精度包约2.93GB，导入时还需要解压空间，建议预留至少10GB存储。`verification.json`记录电脑数值对照，不替代实机听音。
 
-新版包以 `reference_audio` 作为「自然」参考音，可用 `reference_presets` 添加同一说话人的多段干净录音，例如 `gentle`（轻柔）、`angry`（生气）和 `sad`（伤心）。这些录音共享一套模型权重。导入后，在「设置 → 语音 → 语音测试与模型导入」选择参考音，用相同台词和步数试听。该页面的多参考音试听固定随机种子。聊天使用自然参考音，格式 2 的旧包也可使用。
+新版包以 `reference_audio` 作为「自然」参考音，可用 `reference_presets` 添加同一说话人的多段干净录音，例如 `gentle`（轻柔）、`angry`（生气）和 `sad`（伤心）。这些录音共享一套模型权重。导入后，在「设置 → 语音 → 语音测试与模型导入」选择参考音，用相同台词和步数试听。该页面的多参考音试听固定随机种子。普通聊天把语气随已有的聊天回复返回，并保存到每条消息。当前语音包没有该语气时使用「自然」，因此格式 2 的旧包也可继续使用。已有音频可以直接重播。
 
 固定句对照仍可使用不带`--free-text`的导出方式，再运行`tools/verify_benchmark.py --render`。扩散保持原版`0.999 → 0`降序时间及独立CFG。
 

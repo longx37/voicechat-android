@@ -483,8 +483,11 @@ class ChatViewModel @JvmOverloads constructor(
                 if (!automatic) previewSpeech(active)
                 return
             }
+            val signature = ModelPacks.selected(context)
+            val reference = ChatVoiceTone.select(row.voiceTone, ModelPacks.references(context, signature))
             val job = speechTasks.submit(VoiceRequest("chat:$id", VoiceJobKind.CHAT, row.text,
-                profile.speechText(row.text), state.value.steps, profile.id, id))
+                profile.speechText(row.text), state.value.steps, profile.id, id,
+                modelSignature = signature, referencePreset = reference))
             if (job.status == VoiceJobStatus.READY) speechTasks.play(job, automatic)
             else if (!automatic) previewSpeech(job)
         } catch (error: Exception) { playbackFeedback(error.message ?: "语音任务启动失败") }

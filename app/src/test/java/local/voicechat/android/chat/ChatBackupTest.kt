@@ -48,7 +48,8 @@ class ChatBackupTest {
             val memory = JSONObject().put("summary", "Prefers tea").put("source_ids", JSONArray().put(ticket.id))
                 .put("facts", JSONArray().put(JSONObject().put("key", "drink").put("value", "tea")
                     .put("source_id", ticket.id).put("quote", "warm tea")))
-            val reply = db.completeTurn(profile.id, ticket, ChatApi.Result(ChatReply("Hello", "你好", memory), "example"), db.messages(profile.id))
+            val reply = db.completeTurn(profile.id, ticket,
+                ChatApi.Result(ChatReply("Hello", "你好", memory, voiceTone = "gentle"), "example"), db.messages(profile.id))
             db.attachAudio(reply, recording.name)
             db.saveNotes(profile.id, "saved notes")
             db.messages(profile.id).map { it.id }
@@ -67,6 +68,7 @@ class ChatBackupTest {
             assertTrue(rows.first().id > otherId)
             assertTrue(rows.none { it.id in oldIds })
             assertEquals(rows[1].id, rows[2].replyTo)
+            assertEquals("gentle", rows[2].voiceTone)
             assertTrue(rows.all { it.audio == null })
             assertEquals(rows[0].id, db.boundary(profile.id))
             assertEquals("saved notes", db.memory(profile.id).getString("notes"))

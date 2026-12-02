@@ -41,7 +41,7 @@ object ChatBackup {
             val db = store.readableDatabase
             db.beginTransaction()
             try {
-                val messages = rows(db, "SELECT id,role,text,translation,model,created,delivery,delivery_error,reply_to FROM messages WHERE character=? ORDER BY id", profile.id)
+                val messages = rows(db, "SELECT id,role,text,translation,model,created,delivery,delivery_error,reply_to,voice_tone FROM messages WHERE character=? ORDER BY id", profile.id)
                 val memory = rows(db, "SELECT summary,summary_ms,notes,boundary FROM memory WHERE character=?", profile.id).getJSONObject(0)
                 val facts = rows(db, "SELECT key,value,source_id,quote,created FROM facts WHERE character=?", profile.id)
                 return Document(JSONObject().put("kind", "voicechat_chat_backup").put("schema", 1)
@@ -145,6 +145,7 @@ object ChatBackup {
                         put("translation", row.getString("translation")); put("model", row.getString("model")); put("created", row.getLong("created"))
                         put("delivery", if (state == Delivery.PENDING) Delivery.FAILED.name else state.name)
                         put("delivery_error", if (state == Delivery.PENDING) "备份时回复未完成，可手动重试" else row.getString("delivery_error"))
+                        put("voice_tone", ChatVoiceTone.normalize(row.opt("voice_tone")))
                         putNull("audio")
                     })
                     mapping[row.getLong("id")] = id

@@ -8,12 +8,13 @@ import java.time.ZoneId
 enum class Delivery { SENT, PENDING, FAILED, CANCELLED }
 data class ChatMessage(val id: Long, val role: String, val text: String, val translation: String,
     val audio: String?, val model: String, val created: Long, val delivery: Delivery = Delivery.SENT,
-    val deliveryError: String = "", val replyTo: Long? = null)
+    val deliveryError: String = "", val replyTo: Long? = null, val voiceTone: String = ChatVoiceTone.NATURAL)
 data class TurnTicket(val id: Long, val attempt: String, val text: String)
 
 data class ChatReply(val ja: String, val zh: String, val memory: JSONObject?, val visual: SceneCue = SceneCue(),
     val title: String? = null, val bond: JSONObject? = null, val eventFollowup: JSONObject? = null,
-    val eventClosed: Boolean = false, val relationshipDiscussed: Boolean = false, val eventMemory: JSONObject? = null) {
+    val eventClosed: Boolean = false, val relationshipDiscussed: Boolean = false, val eventMemory: JSONObject? = null,
+    val voiceTone: String = ChatVoiceTone.NATURAL) {
     companion object {
         fun parse(raw: String): ChatReply {
             val text = raw.trim().let { if (it.startsWith("```")) it.substringAfter('\n').substringBeforeLast("```").trim() else it }
@@ -21,9 +22,11 @@ data class ChatReply(val ja: String, val zh: String, val memory: JSONObject?, va
             val ja = json.opt("ja") as? String
             val zh = json.opt("zh") as? String
             require(!ja.isNullOrBlank() && !zh.isNullOrBlank() && ja.length <= 1000 && zh.length <= 2000) { "AI回复缺少日文或中文，或内容过长" }
-            return ChatReply(ja.trim(), zh.trim(), json.optJSONObject("memory"), SceneCue.parse(json.optJSONObject("visual")),
+            val visual = SceneCue.parse(json.optJSONObject("visual"))
+            return ChatReply(ja.trim(), zh.trim(), json.optJSONObject("memory"), visual,
                 json.strictText("title", 32), json.optJSONObject("bond"), json.optJSONObject("event_followup"),
-                json.opt("event_closed") == true, json.opt("relationship_discussed") == true, json.optJSONObject("event_memory"))
+                json.opt("event_closed") == true, json.opt("relationship_discussed") == true, json.optJSONObject("event_memory"),
+                ChatVoiceTone.fromReply(json.opt("voice_tone"), visual))
         }
     }
 }

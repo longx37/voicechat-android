@@ -53,7 +53,11 @@ class ConversationEngineTest {
 
     @Test fun explicitRetryKeepsOneUserMessageAndCompletedRetryDoesNotCallApiAgain() = runBlocking {
         var calls = 0
-        val engine = ConversationEngine(app, { _, _, _ -> if (++calls == 1) error("network unavailable") else answer() }, Dispatchers.Unconfined)
+        val engine = ConversationEngine(app, { _, prompt, _ ->
+            assertTrue(prompt.contains("voice_tone"))
+            if (++calls == 1) error("network unavailable")
+            ChatApi.Result(ChatReply.parse("""{"ja":"大丈夫？","zh":"还好吗？","voice_tone":"concerned"}"""), "example")
+        }, Dispatchers.Unconfined)
         try { engine.send(profile, config, "你好"); fail("Expected first request failure") } catch (_: IllegalStateException) { }
         val failed = read { it.messages("example").single() }
         assertEquals(Delivery.FAILED, failed.delivery)
@@ -64,6 +68,10 @@ class ConversationEngineTest {
         assertEquals(2, rows.size)
         assertEquals(failed.id, rows.first().id)
         assertEquals(failed.id, rows.last().replyTo)
+        assertEquals("concerned", rows.last().voiceTone)
+        assertEquals("concerned", read { it.replyFor("example", failed.id) }?.voiceTone)
+        assertEquals("concerned", ChatVoiceTone.select(rows.last().voiceTone, listOf("natural", "concerned")))
+        assertEquals("natural", ChatVoiceTone.select(rows.last().voiceTone, listOf("natural")))
         assertEquals(Delivery.SENT, rows.first().delivery)
     }
     @Test fun cancellationIsDurableAndExplicitRetryCanComplete() = runBlocking {
@@ -119,7 +127,8 @@ class ConversationEngineTest {
             assertEquals("chat-audio/1.wav", message.audio)
             assertEquals(Delivery.SENT, message.delivery)
             assertEquals("备注", db.memory("example").getString("notes"))
-            assertEquals(3, db.readableDatabase.version)
+            assertEquals("natural", message.voiceTone)
+            assertEquals(4, db.readableDatabase.version)
         }
     }
 

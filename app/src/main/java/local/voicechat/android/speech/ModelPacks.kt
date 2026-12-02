@@ -28,8 +28,9 @@ object ModelPacks {
         else -> error("声音包导出格式不兼容")
     }
     private val REFERENCE_ID = Regex("[a-z][a-z0-9_-]{0,31}")
-    fun references(context: Context): List<String> = runCatching {
-        references(JSONObject(File(voice(context), "manifest.json").readText()))
+    fun references(context: Context, signature: String = ""): List<String> = runCatching {
+        val pack = if (signature.isBlank()) voice(context) else resolve(context, signature)
+        references(JSONObject(File(pack, "manifest.json").readText()))
     }.getOrDefault(listOf("natural"))
     data class Pack(val id: String, val name: String, val bytes: Long, val format: String)
     private fun prefs(context: Context) = context.getSharedPreferences("resources", 0)
