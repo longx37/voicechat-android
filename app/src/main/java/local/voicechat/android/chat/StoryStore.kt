@@ -127,15 +127,19 @@ internal class StoryStore(private val db: SQLiteDatabase) {
                     arrayOf(if (result.eventClosed) "" else summary, scope, letter.day.toString()))
             }
         }
-        val update = result.bond ?: return
-        val quote = evidence(ticket, update) ?: return
-        val reason = update.strictText("reason", 80) ?: return
-        val kind = update.strictText("kind", 16) ?: return
+        val update = result.bond
+        val kind = if (update == null) "familiarity" else update.strictText("kind", 16) ?: return
+        if (update != null && kind !in setOf("attention", "meaningful", "boundary", "harm")) return
+        val quote = if (update == null) {
+            familiarityQuote(scope, ticket.text, day) ?: return
+        } else evidence(ticket, update) ?: return
+        val reason = if (update == null) "一起聊了些具体的事" else update.strictText("reason", 80) ?: return
         if (kind == "meaningful" || kind == "boundary") {
-            val prior = update.strictText("prior_quote", 160)?.takeIf { it.length >= 4 } ?: return
+            val prior = update?.strictText("prior_quote", 160)?.takeIf { it.length >= 4 } ?: return
             if (history.none { it.id != ticket.id && (it.text.contains(prior) || it.translation.contains(prior)) }) return
         }
         val base = when (kind) {
+            "familiarity" -> 1
             "attention" -> 3
             "meaningful" -> 8
             "boundary" -> -5
@@ -161,6 +165,17 @@ internal class StoryStore(private val db: SQLiteDatabase) {
             put("evidence", normalized); put("letter_day", letter?.day?.toString()); put("kind", kind)
         })
         db.execSQL("UPDATE bond_state SET score=? WHERE scope=?", arrayOf(score + delta, scope))
+    }
+
+    private fun familiarityQuote(scope: String, text: String, day: LocalDate): String? {
+        val quote = text.trim().take(180)
+        val content = quote.filter(Char::isLetterOrDigit)
+        if (content.length < 12 || content.toSet().size < 7 ||
+            Regex("好感度|给我加分|增加好感|bond|affection points", RegexOption.IGNORE_CASE).containsMatchIn(text)) return null
+        val alreadyCounted = db.rawQuery("SELECT 1 FROM bond_entries WHERE scope=? AND day=? AND kind='familiarity' LIMIT 1",
+            arrayOf(scope, day.toString())).use { it.moveToFirst() }
+        if (alreadyCounted) return null
+        return quote
     }
 
     private fun evidence(ticket: TurnTicket, update: JSONObject?): String? =

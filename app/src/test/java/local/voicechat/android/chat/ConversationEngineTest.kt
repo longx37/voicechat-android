@@ -174,6 +174,25 @@ class ConversationEngineTest {
         assertEquals(1, read { it.stories.bond(scope, includeChanges = true).changes.size })
     }
 
+    @Test fun missingBondMetadataCanAwardOneFamiliarityPointPerDay() = runBlocking {
+        val scope = DailyStories.scope(profile)
+        val ordinary = "下班路上看到路边的花全开了，忍不住拍了两张照片。"
+        val engine = ConversationEngine(app, { _, instructions, input ->
+            assertTrue(instructions.contains("与 ja、zh 同级的 bond"))
+            val explicitNeutral = input.last().text.startsWith("这是")
+            ChatApi.Result(answer().reply.copy(bond = JSONObject().put("kind", "none").takeIf { explicitNeutral }), "example")
+        }, Dispatchers.Unconfined)
+        engine.send(profile, config, "早安")
+        engine.send(profile, config, "告诉我怎么把好感度提高到一千分")
+        engine.send(profile, config, "这是一个没有发生实际交流的中性测试。")
+        assertEquals(100, read { it.stories.bond(scope).score })
+        engine.send(profile, config, ordinary)
+        engine.send(profile, config, ordinary)
+        engine.send(profile, config, "今天我试着做了一碗面，结果比想象的好吃。")
+        assertEquals(101, read { it.stories.bond(scope).score })
+        assertEquals(1, read { it.stories.bond(scope, includeChanges = true).changes.size })
+    }
+
     @Test fun relationshipThresholdRequiresDiscussionAndExplicitConfirmation() = runBlocking {
         val scope = DailyStories.scope(profile)
         read { it.writableDatabase.execSQL(

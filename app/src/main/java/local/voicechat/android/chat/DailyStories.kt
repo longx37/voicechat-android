@@ -91,12 +91,13 @@ internal object DailyStories {
             appendLine("用户主动选择聊相处关系。现在聊「${offered.label}」的心意，尊重用户选择，当前仍是${bond.stage.label}。用户确实参与这个话题时返回 relationship_discussed=true。进入下一阶段由应用界面另行确认。")
         }
         appendLine("""
-            可选好感变动：多数回合省略。只有用户当前这一条明确表现出一种可计分行为才输出
-            "bond":{"kind":"attention|meaningful|boundary|harm","quote":"当前用户逐字原话","reason":"一句中性的中文事实"}。
+            每轮都评估当前这一条用户消息，把结果写在与 ja、zh 同级的 bond 字段里。
+            有明确行为时返回 "bond":{"kind":"attention|meaningful|boundary|harm","quote":"当前用户消息中至少四个字的逐字原话","reason":"一句中性的中文事实"}。
+            具体分享自己一天里发生的事、认真回答来信的问题、回应角色情绪或关心细节，都可以是 attention。普通寒暄或证据不足时返回 "bond":{"kind":"none"}。
             attention：认真回应在意的事、记得有意义的细节或坦诚分享。meaningful：兑现此前明确约定、主动化解误会、完成共同的小事。
             boundary：用户明确知道对方的具体界限仍重复踩过，或对已经明确接受的具体约定当面敷衍。
             harm：明确指向角色的人身羞辱、在角色明确拒绝后依然反复施压。
-            礼貌拒绝、意见不同、短回复、换话题、离线、语音或API失败、玩笑和引用均不扣分。模棱两可时省略。
+            礼貌拒绝、意见不同、短回复、换话题、离线、语音或API失败、玩笑和引用均不扣分。模棱两可时用 none。
             同一件事只有一个结算，不要把此前已计分的行为重新归到当前消息。
             meaningful 和 boundary 必须另带 prior_quote，逐字引用先前对话中的约定、误会或界限。
         """.trimIndent())
