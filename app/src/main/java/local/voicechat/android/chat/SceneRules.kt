@@ -3,21 +3,23 @@ package local.voicechat.android.chat
 import org.json.JSONObject
 import java.time.LocalDate
 
-data class SceneCue(val emotion: String = "neutral", val scene: String = "keep", val changed: Boolean = false) {
+data class SceneCue(val emotion: String = "neutral", val scene: String = "keep", val changed: Boolean = false,
+    val outfit: WardrobeCue? = null) {
     companion object {
         private val emotions = setOf("neutral", "happy", "shy", "surprised", "worried", "sad", "angry", "awkward", "crying", "affectionate", "wink", "proud", "serious")
         private val scenes = setOf("keep", "daily", "school", "outdoors", "home", "sleep", "swimming", "festival", "christmas", "work")
         fun parse(json: JSONObject?): SceneCue = SceneCue(
             json?.optString("emotion")?.takeIf { it in emotions } ?: "neutral",
             json?.optString("scene")?.takeIf { it in scenes } ?: "keep",
-            json?.opt("scene_changed") == true)
+            json?.opt("scene_changed") == true, WardrobeCue.parse(json?.optJSONObject("outfit")))
     }
 }
 
 object SceneRules {
     private val sourcePrefix = Regex("^《[^》]+》\\s*")
     private val editionSuffix = Regex("\\s+[A-Z](?=\\s*(?:[（(]|$))")
-    internal fun outfitName(name: String): String = name.trim().replace(sourcePrefix, "").replace(editionSuffix, "").trim()
+    internal fun outfitName(name: String): String = name.trim().replace(sourcePrefix, "").replace(editionSuffix, "")
+        .trim().removeSuffix("（仅手动）")
 
     internal fun outfitOptions(rows: List<Pair<String, String>>, selected: String): List<Pair<String, String>> =
         rows.sortedBy { it.first }.map { (id, label) -> id to outfitName(label) }.groupBy { it.second }.values.map { variants ->
@@ -78,6 +80,6 @@ object SceneRules {
     const val PROMPT = """
 可增加visual对象：{"emotion":"neutral","scene":"keep","scene_changed":false}。这是显示控制资料，不写进ja/zh台词。
 emotion只描述你自己本句的主要情绪，可用neutral/happy/shy/surprised/worried/sad/angry/awkward/crying/affectionate/wink/proud/serious。不要照搬用户或第三者的情绪；否定、引用和假设不是你自己的情绪，不明确用neutral。
-scene可用keep/daily/school/outdoors/home/sleep/swimming/festival/christmas/work。只在用户明确确认此刻已经进入相应场景时设置scene_changed=true，否则keep/false。过去、假设、随口提及、日期或时刻本身不能确认场景；睡衣需在家准备睡觉，泳装需实际游泳场景，work需是角色当前在店里工作。模型不得选择裸体、内衣或特殊服装，不得推进剧情或关系阶段。
+scene可用keep/daily/school/outdoors/home/sleep/swimming/festival/christmas/work。只在用户明确确认此刻已经进入相应场景时设置scene_changed=true，否则keep/false。过去、假设、随口提及、日期或时刻本身不能确认场景；自动衣着中，睡衣对应在家准备睡觉，泳装对应实际游泳，work对应角色当前在店里工作。更换场景不得推进剧情或关系阶段。
 """
 }

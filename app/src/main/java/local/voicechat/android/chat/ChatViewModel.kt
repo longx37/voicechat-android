@@ -180,7 +180,7 @@ class ChatViewModel @JvmOverloads constructor(
             preferences.edit().putString("draft", draft).commit()
             mutable.update { it.copy(draft = draft) }
         }
-        if (changed) SceneArt.clearSpecial(profile.id)
+        if (changed) SceneArt.clearTransientOutfits(profile.id)
         profile = next
         ModelPacks.activateCharacter(context, next.id)
         if (changed) withContext(Dispatchers.Main) {

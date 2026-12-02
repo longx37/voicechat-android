@@ -58,4 +58,22 @@ class SceneRulesTest {
         assertEquals("home", reply.visual.scene)
         assertEquals(SceneCue(), ChatReply.parse("""{"ja":"こんにちは。","zh":"你好。"}""").visual)
     }
+    @Test fun wardrobeNeedsAnActualRequestAndAgreementInThisReply() {
+        val request = "能换上兔耳睡衣吗？"
+        val reply = ChatReply.parse("""{"ja":"うん、着替えてくるね。","zh":"好呀，我这就换。","visual":{"outfit":{"id":"pajamas","agreed":true,"request_quote":"换上兔耳睡衣","consent_quote":"我这就换"}}}""")
+        val cue = requireNotNull(reply.visual.outfit)
+        assertTrue(WardrobeRules.accepts(cue, request, reply, "daily", "sleepwear", false))
+        assertFalse(WardrobeRules.accepts(cue, "这件衣服很可爱", reply, "daily", "sleepwear", false))
+        assertFalse(WardrobeRules.accepts(cue, "明天能换上兔耳睡衣吗？", reply, "daily", "sleepwear", false))
+        assertFalse(WardrobeRules.accepts(cue, request, reply.copy(zh = "好呀，不过我改天再换。"), "daily", "sleepwear", false))
+        assertFalse(WardrobeRules.accepts(cue.copy(consent = "当然可以"), request, reply, "daily", "sleepwear", false))
+    }
+    @Test fun specialOutfitNeedsPrivacyAndAnExplicitRequestForThatCategory() {
+        val cue = WardrobeCue("special", "脱掉衣服", "好呀")
+        val reply = ChatReply("いいよ。", "好呀。", null)
+        assertFalse(WardrobeRules.accepts(cue, "你愿意脱掉衣服吗？", reply, "daily", "nude", true))
+        assertFalse(WardrobeRules.accepts(cue, "现在有人在看，你愿意脱掉衣服吗？", reply, "home", "nude", true))
+        assertFalse(WardrobeRules.accepts(cue, "我们现在在房间，你愿意脱掉衣服吗？", reply, "daily", "underwear", true))
+        assertTrue(WardrobeRules.accepts(cue, "我们现在在房间，你愿意脱掉衣服吗？", reply, "daily", "nude", true))
+    }
 }
