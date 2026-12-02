@@ -25,10 +25,12 @@ class LocalVoiceDeviceTest {
             ModelPacks.import(context, Uri.fromFile(incoming))
             check(incoming.delete())
         }
+        val arguments = InstrumentationRegistry.getArguments()
         val available = ModelPacks.references(context)
-        val presets = InstrumentationRegistry.getArguments().getString("presets")?.split(',') ?: available
-        val steps = InstrumentationRegistry.getArguments().getString("steps")?.toInt() ?: 40
+        val presets = arguments.getString("presets")?.split(',') ?: available
         assertTrue("Install a pack with the requested references", presets.size > 1 && available.containsAll(presets))
+        if (arguments.getString("import_only") == "true") return@runBlocking
+        val steps = arguments.getString("steps")?.toInt() ?: 40
         val output = File(context.cacheDir, "reference-audition").apply { mkdirs() }
         val text = "今日は、いい天気ですね。"
         for (preset in presets) {
