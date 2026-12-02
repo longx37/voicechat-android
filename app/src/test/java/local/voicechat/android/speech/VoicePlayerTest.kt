@@ -42,8 +42,21 @@ class VoicePlayerTest {
         val manual = file("manual.wav"); player.play(manual)
         val late = file("late.wav")
         assertFalse(player.enqueue("job", late)); assertFalse(late.exists())
+        assertFalse(player.beginQueue("next-job"))
+        player.playAutomatic(manual)
         assertEquals(2, created.size); assertTrue(created.last().isPlaying)
+        shadowOf(created.last()).invokeCompletionListener()
+        assertTrue(player.beginQueue("next-job"))
         player.stop(); assertTrue(manual.exists()); manual.delete()
+    }
+    @Test fun manualPreviewPlaysCompletedPartsWithoutLettingAutoplayInterrupt() {
+        val first = file("preview-first.wav"); val second = file("preview-second.wav")
+        assertTrue(player.playPreview(listOf(first, second)))
+        assertFalse(player.beginQueue("generating"))
+        shadowOf(created[0]).invokeCompletionListener()
+        assertFalse(first.exists()); assertTrue(created[1].isPlaying)
+        shadowOf(created[1]).invokeCompletionListener()
+        assertFalse(second.exists()); assertTrue(player.beginQueue("generating"))
     }
     @Test fun stoppingCleansBothPlayingAndQueuedTemporaryParts() {
         val first = file("first.wav"); val second = file("second.wav")

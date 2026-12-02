@@ -41,7 +41,7 @@ data class ChatState(val name: String = "角色", val stage: String = "", val me
     val letterAudio: VoiceJob? = null, val letterTalk: LocalDate? = null,
     val bond: BondState = BondState(), val relationshipTalk: Boolean = false, val birthday: String = "",
     val appearanceDay: LocalDate = LocalDate.now(), val letterIntro: LocalDate? = null,
-    val letterAutoplay: LocalDate? = null)
+    val letterAutoplay: LocalDate? = null, val playbackStatus: String = "")
 
 class ChatViewModel @JvmOverloads constructor(
     application: Application,
@@ -74,6 +74,7 @@ class ChatViewModel @JvmOverloads constructor(
     private var maintenance: Job? = null
     private var resourceRefresh: Job? = null
     private var letterRequest: Job? = null
+    private var playbackRequest: Job? = null
     private var lastLetterAttempt = ""
     private var pendingBackup: ChatBackup.Document? = null
     init {
@@ -184,9 +185,11 @@ class ChatViewModel @JvmOverloads constructor(
         ModelPacks.activateCharacter(context, next.id)
         if (changed) withContext(Dispatchers.Main) {
             letterRequest?.cancel()
+            playbackRequest?.cancel()
             lastLetterAttempt = ""
             mutable.update { it.copy(letter = null, letterAudio = null, letterTalk = null, letterError = "",
-                letterLoading = false, relationshipTalk = false, letterIntro = null, letterAutoplay = null) }
+                letterLoading = false, relationshipTalk = false, letterIntro = null, letterAutoplay = null,
+                playbackStatus = "") }
             speechTasks.player.stop()
         }
         pendingBackup = null
@@ -389,10 +392,10 @@ class ChatViewModel @JvmOverloads constructor(
         }
     }
 
-    fun playLetter() {
+    fun playLetter(automatic: Boolean = false) {
         val letter = state.value.letter ?: return
         val job = audioFor(letter)?.takeIf { it.status == VoiceJobStatus.READY } ?: return
-        runCatching { speechTasks.play(job) }.onFailure { mutable.update { it.copy(status = "来信语音播放失败") } }
+        runCatching { speechTasks.play(job, automatic) }.onFailure { mutable.update { it.copy(status = "来信语音播放失败") } }
     }
 
     fun finishLetterAutoplay(visible: Boolean) {
@@ -400,7 +403,7 @@ class ChatViewModel @JvmOverloads constructor(
         if (snapshot.letterAutoplay == null || snapshot.letterAudio?.status != VoiceJobStatus.READY) return
         mutable.update { it.copy(letterAutoplay = null) }
         if (visible && (context as? VoiceChatApplication)?.isVisible == true &&
-            snapshot.autoSpeak && !snapshot.busy) playLetter()
+            snapshot.autoSpeak && !snapshot.busy) playLetter(automatic = true)
     }
 
     fun talkAboutLetter() {
@@ -452,25 +455,50 @@ class ChatViewModel @JvmOverloads constructor(
                 }
                 refresh()
                 mutable.update { it.copy(status = "回复完成", model = result.model, letterIntro = null) }
-                if (state.value.autoSpeak && ModelPacks.voiceReady(context)) speak(result.messageId)
+                if (state.value.autoSpeak && ModelPacks.voiceReady(context)) speak(result.messageId, automatic = true)
             } catch (e: CancellationException) { mutable.update { it.copy(status = "已取消"); }; refresh(); throw e }
             catch (e: Exception) { refresh(); mutable.update { it.copy(status = e.message ?: "回复失败，可在原消息处重试") } }
             finally { mutable.update { it.copy(busy = false) } }
         }
     }
-    fun speak(id: Long) {
+    fun speak(id: Long, automatic: Boolean = false) {
         if (maintenance != null) return
         val row = state.value.messages.firstOrNull { it.id == id && it.role == "assistant" } ?: return
+        if (!automatic) {
+            playbackRequest?.cancel()
+            playbackFeedback("")
+        }
         val cached = row.audio?.let { File(context.filesDir, it) }
         if (cached?.isFile == true) {
-            runCatching { speechTasks.player.play(cached) }.onFailure { mutable.update { it.copy(status = "音频播放失败") } }
+            runCatching {
+                if (automatic) speechTasks.player.playAutomatic(cached) else speechTasks.player.play(cached)
+            }.onFailure { playbackFeedback("音频播放失败") }
             return
         }
         try {
+            val active = speechTasks.state.value.firstOrNull {
+                it.request.key == "chat:$id" && it.status in setOf(VoiceJobStatus.QUEUED, VoiceJobStatus.RUNNING)
+            }
+            if (active != null) {
+                if (!automatic) previewSpeech(active)
+                return
+            }
             val job = speechTasks.submit(VoiceRequest("chat:$id", VoiceJobKind.CHAT, row.text,
                 profile.speechText(row.text), state.value.steps, profile.id, id))
-            if (job.status == VoiceJobStatus.READY) speechTasks.play(job)
-        } catch (error: Exception) { mutable.update { it.copy(status = error.message ?: "语音任务启动失败") } }
+            if (job.status == VoiceJobStatus.READY) speechTasks.play(job, automatic)
+            else if (!automatic) previewSpeech(job)
+        } catch (error: Exception) { playbackFeedback(error.message ?: "语音任务启动失败") }
+    }
+    private fun previewSpeech(job: VoiceJob) {
+        playbackRequest = viewModelScope.launch {
+            try {
+                if (!speechTasks.playGeneratedParts(job)) playbackFeedback("还没有合成完的片段，稍后再点播放")
+            } catch (error: CancellationException) { throw error }
+            catch (_: Exception) { playbackFeedback("音频播放失败，可以再试一次") }
+        }
+    }
+    private fun playbackFeedback(message: String) {
+        mutable.update { it.copy(playbackStatus = message) }
     }
     fun resumeSpeech() {
         refreshAppearanceDay()
@@ -487,13 +515,14 @@ class ChatViewModel @JvmOverloads constructor(
                 letterIntro = null, letterAutoplay = null)
         }
     }
-    fun cancel() { network?.cancel(); speechTasks.cancelAll() }
+    fun cancel() { network?.cancel(); playbackRequest?.cancel(); speechTasks.cancelAll() }
     override fun onCleared() {
         // Leaving a screen must not cancel a foreground-service-owned speech job.
         disposed = true
         maintenance?.cancel()
         resourceRefresh?.cancel()
         letterRequest?.cancel()
+        playbackRequest?.cancel()
         network?.cancel()
         login?.cancel()
         database.close()

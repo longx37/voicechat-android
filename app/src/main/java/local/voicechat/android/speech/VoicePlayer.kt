@@ -14,11 +14,31 @@ class VoicePlayer {
     private val pending = ArrayDeque<File>()
     private var owner: String? = null
     private var temporary: File? = null
+    private var manualPlayback = false
     @Synchronized fun play(file: File) {
+        stop()
+        manualPlayback = true
+        try { start(file) } catch (error: Exception) { stop(); throw error }
+    }
+    @Synchronized fun playPreview(files: List<File>): Boolean {
+        if (files.isEmpty()) return false
+        stop()
+        manualPlayback = true
+        pending.addAll(files)
+        next()
+        return player != null
+    }
+    @Synchronized fun playAutomatic(file: File) {
+        if (manualPlayback) return
         stop()
         start(file)
     }
-    @Synchronized fun beginQueue(id: String) { stop(); owner = id }
+    @Synchronized fun beginQueue(id: String): Boolean {
+        if (manualPlayback) return false
+        stop()
+        owner = id
+        return true
+    }
     @Synchronized fun enqueue(id: String, file: File): Boolean {
         if (owner != id) { file.delete(); return false }
         pending.addLast(file)
@@ -32,7 +52,7 @@ class VoicePlayer {
         }
     }
     private fun next() {
-        if (pending.isEmpty()) return
+        if (pending.isEmpty()) { manualPlayback = false; return }
         val file = pending.removeFirst(); temporary = file
         runCatching { start(file) }.onFailure { stop() }
     }
@@ -41,11 +61,12 @@ class VoicePlayer {
         try {
             created.setDataSource(file.absolutePath)
             created.setOnCompletionListener(::completed)
-            created.prepare(); player = created; created.start(); startCount++
+            created.prepare(); created.start(); player = created; startCount++
         } catch (error: Exception) { created.release(); throw error }
     }
     @Synchronized fun stop() {
         revision++
+        manualPlayback = false
         player?.release(); player = null; owner = null
         temporary?.delete(); temporary = null
         pending.forEach(File::delete); pending.clear()

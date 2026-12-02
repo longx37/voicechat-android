@@ -30,7 +30,13 @@ class GenerationCheckpoint(private val directory: File) {
         }
     }
     fun pending(): List<String> = plan.getJSONArray("pending").let { a -> (0 until a.length()).map(a::getString) }
-    fun completed(): List<VoiceEngine.Speech> = plan.getJSONArray("completed").let { entries ->
+    fun completed(): List<VoiceEngine.Speech> = readCompleted(plan)
+
+    // The playback reader must not call AtomicFile.openRead while the worker is writing.
+    fun completedSnapshot(): List<VoiceEngine.Speech> =
+        readCompleted(JSONObject(planFile.baseFile.readText()))
+
+    private fun readCompleted(snapshot: JSONObject): List<VoiceEngine.Speech> = snapshot.getJSONArray("completed").let { entries ->
         (0 until entries.length()).map { index ->
             val row = entries.getJSONObject(index)
             val bytes = File(directory, "part-$index.f32").readBytes()

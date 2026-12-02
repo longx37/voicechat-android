@@ -261,7 +261,7 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
                 LazyColumn(state = scroll, modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(24.dp)) {
                     items(state.messages, key = { it.id }) { row ->
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            if (row.role == "assistant") GameIcon("▷", "播放这条语音", !state.voiceBusy) { model.speak(row.id) }
+                            if (row.role == "assistant") GameIcon("▷", "播放这条语音") { model.speak(row.id) }
                             else Spacer(Modifier.width(48.dp))
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(if (row.role == "user") "你" else state.name, color = MaterialTheme.colorScheme.primary)
@@ -276,6 +276,7 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
                         }
                     }
                 }
+                if (state.playbackStatus.isNotBlank()) Text(state.playbackStatus, style = MaterialTheme.typography.bodySmall)
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) { GameIcon("‹", "返回对话") { history = false } }
             }
         }
@@ -336,7 +337,7 @@ private fun StoryPanel(state: ChatState, panel: String, model: ChatViewModel, cl
                     val audio = state.letterAudio
                     val waiting = audio?.status in setOf(VoiceJobStatus.QUEUED, VoiceJobStatus.RUNNING)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (audio?.status == VoiceJobStatus.READY) OutlinedButton(onClick = model::playLetter) { Text("播放来信") }
+                        if (audio?.status == VoiceJobStatus.READY) OutlinedButton(onClick = { model.playLetter() }) { Text("播放来信") }
                         else if (waiting) Text("语音生成中", style = MaterialTheme.typography.bodySmall)
                         Button(enabled = !state.busy, onClick = { model.talkAboutLetter(); close() }) { Text("聊这件事") }
                     }

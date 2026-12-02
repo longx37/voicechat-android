@@ -68,7 +68,39 @@ class SpeechTasks(
     internal suspend fun withIdleWorker(action: () -> Unit) { worker.withLock { action() } }
     fun retry(id: String) { store.retry(id); refresh(); resumePending() }
     fun file(job: VoiceJob): File? = job.output?.let { File(context.filesDir, it) }?.takeIf { it.isFile }
-    fun play(job: VoiceJob) { file(job)?.let(player::play) }
+    fun play(job: VoiceJob, automatic: Boolean = false) {
+        val audio = file(job) ?: return
+        if (automatic) player.playAutomatic(audio) else player.play(audio)
+    }
+    suspend fun playGeneratedParts(job: VoiceJob): Boolean {
+        val previews = mutableListOf<File>()
+        var handedToPlayer = false
+        try {
+            withContext(Dispatchers.IO) {
+                // The worker may publish the final recording and remove the checkpoint during this read.
+                val parts = runCatching { GenerationCheckpoint(workDirectory(job.id)).completedSnapshot() }.getOrDefault(emptyList())
+                if (parts.isNotEmpty()) {
+                    val directory = File(context.cacheDir, "speech-preview").apply { mkdirs() }
+                    for (part in parts) {
+                        currentCoroutineContext().ensureActive()
+                        val file = File.createTempFile("replay-", ".wav", directory)
+                        previews.add(file)
+                        VoiceResults.writeWave(file, part.samples, part.sampleRate)
+                    }
+                }
+            }
+            val ready = store.get(job.id)?.takeIf { it.status == VoiceJobStatus.READY }?.let(::file)
+            if (ready != null) {
+                player.play(ready)
+                return true
+            }
+            if (previews.isEmpty()) return false
+            handedToPlayer = true
+            return player.playPreview(previews)
+        } finally {
+            if (!handedToPlayer) previews.forEach(File::delete)
+        }
+    }
     private fun canAutoplay(job: VoiceJob): Boolean = job.request.autoplay && isVisible() &&
         (job.request.kind != VoiceJobKind.CHAT || context.getSharedPreferences("resources", 0).getString("character", "default") == job.request.character)
     fun reconcileCompletedMessages() {
@@ -127,7 +159,9 @@ class SpeechTasks(
                                                     withContext(Dispatchers.Main) {
                                                         if (store.get(job.id)?.status == VoiceJobStatus.RUNNING && canAutoplay(job) && player.revision == playbackRevision) {
                                                             if (!partialPlayback) {
-                                                                player.beginQueue(job.id); partialPlayback = true; playbackRevision = player.revision
+                                                                partialPlayback = player.beginQueue(job.id)
+                                                                if (!partialPlayback) return@withContext
+                                                                playbackRevision = player.revision
                                                             }
                                                             queued = player.enqueue(job.id, file)
                                                             if (queued) {
@@ -164,7 +198,9 @@ class SpeechTasks(
                     onProgress(finished)
                     if (restoredOutput == null && !restoredParts && !partialPlayback && canAutoplay(job)) {
                         withContext(Dispatchers.Main) {
-                            if (player.revision == playbackRevision && canAutoplay(job)) runCatching { play(finished) }
+                            if (player.revision == playbackRevision && canAutoplay(job)) {
+                                runCatching { play(finished, automatic = true) }
+                            }
                         }
                     }
                 } catch (cancelled: CancellationException) {
