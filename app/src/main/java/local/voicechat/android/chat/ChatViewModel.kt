@@ -25,6 +25,8 @@ import java.io.File
 import java.time.LocalDate
 import java.time.MonthDay
 
+data class PendingVoiceReply(val id: Long, val prompt: String)
+
 data class ChatState(val name: String = "角色", val stage: String = "", val messages: List<ChatMessage> = emptyList(),
     val draft: String = "", val busy: Boolean = false, val voiceBusy: Boolean = false, val status: String = "",
     val model: String = "未设置API", val models: List<String> = emptyList(), val loadingModels: Boolean = false,
@@ -34,7 +36,7 @@ data class ChatState(val name: String = "角色", val stage: String = "", val me
     val characterId: String = "", val characters: List<CharacterPack.Info> = emptyList(),
     val voices: List<ModelPacks.Pack> = emptyList(), val voiceId: String = "",
     val partialJa: String = "", val partialZh: String = "", val resourcesLoading: Boolean = true,
-    val awaitReplyVoice: Boolean = false,
+    val outgoingVoicePrompt: String? = null, val pendingVoiceReply: PendingVoiceReply? = null,
     val voiceRetryId: Long? = null,
     val portraitEnabled: Boolean = true,
     val dialogueTransparency: Int = 20, val inputTransparency: Int = 0, val historyTransparency: Int = 25,
@@ -326,8 +328,12 @@ class ChatViewModel @JvmOverloads constructor(
         if (!disposed && !(state.value.busy && maintenance != null)) mutable.update {
             val rows = database.messages(profile.id)
             val active = activeMessageIds(speechTasks.state.value)
+            val pending = rows.lastOrNull { row -> row.role == "assistant" }?.takeIf { it.awaitingVoice }?.let { reply ->
+                PendingVoiceReply(reply.id, rows.firstOrNull { row -> row.id == reply.replyTo }?.text.orEmpty())
+            }
             it.copy(name = profile.name, stage = profile.stage, characterId = profile.id,
                 messages = rows.filterNot { it.awaitingVoice },
+                pendingVoiceReply = pending,
                 voiceRetryId = rows.lastOrNull { row -> row.awaitingVoice && row.id !in active }?.id,
                 notesText = database.memory(profile.id).getString("notes"),
                 bond = database.stories.bond(DailyStories.scope(profile), includeChanges = true))
@@ -464,8 +470,10 @@ class ChatViewModel @JvmOverloads constructor(
         val story = state.value.letterTalk
         val relationship = state.value.relationshipTalk
         val awaitVoice = state.value.autoSpeak && ModelPacks.voiceReady(context)
+        val outgoingPrompt = if (!awaitVoice) null else if (retryId == null) text
+            else state.value.messages.firstOrNull { it.id == retryId }?.text.orEmpty()
         network = viewModelScope.launch {
-            mutable.update { it.copy(busy = true, awaitReplyVoice = awaitVoice, letterAutoplay = null,
+            mutable.update { it.copy(busy = true, outgoingVoicePrompt = outgoingPrompt, letterAutoplay = null,
                 status = if (awaitVoice) "" else if (retryId == null) "正在回复…" else "正在重试回复…") }
             try {
                 val config = settings.load().validated()
@@ -479,7 +487,7 @@ class ChatViewModel @JvmOverloads constructor(
             } catch (e: CancellationException) { mutable.update { it.copy(status = "已取消"); }; refresh(); throw e }
             catch (e: Exception) { refresh(); mutable.update { it.copy(status = e.message ?: "回复失败，可在原消息处重试") } }
             finally {
-                mutable.update { it.copy(busy = false, awaitReplyVoice = false) }
+                mutable.update { it.copy(busy = false, outgoingVoicePrompt = null, partialJa = "", partialZh = "") }
                 refresh()
             }
         }

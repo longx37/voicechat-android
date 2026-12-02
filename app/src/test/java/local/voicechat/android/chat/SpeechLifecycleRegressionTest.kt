@@ -100,11 +100,13 @@ class SpeechLifecycleRegressionTest {
         val (screen, _) = screen()
         shadowOf(Looper.getMainLooper()).idle()
         assertTrue(screen.state.value.messages.none { it.id == hiddenId })
+        assertEquals(PendingVoiceReply(hiddenId, "你好"), screen.state.value.pendingVoiceReply)
         assertFalse(screen.state.value.status.contains("1/40"))
         gate.complete(Unit)
         repeat(10) { shadowOf(Looper.getMainLooper()).idle(); kotlinx.coroutines.yield() }
         val reply = screen.state.value.messages.single { it.id == hiddenId }
         assertNotNull(reply.audio)
+        assertNull(screen.state.value.pendingVoiceReply)
         assertEquals("语音已生成", screen.state.value.status)
     }
     @Test fun stoppingAnAutoSpokenReplyKeepsItsTextHiddenAndAllowsRetry() {

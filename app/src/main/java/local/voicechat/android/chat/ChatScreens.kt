@@ -50,6 +50,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.Dp
@@ -212,15 +213,26 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
                 Surface(color = Color(0xFFFDF5E8).copy(alpha = 1 - state.dialogueTransparency / 100f), shape = MaterialTheme.shapes.large,
                     modifier = Modifier.weight(1f).then(if (landscape) Modifier.fillMaxHeight() else Modifier).testTag("dialogue-panel")) {
                     Column(Modifier.padding(if (landscape) 9.dp else 12.dp).heightIn(max = if (landscape) 105.dp else 220.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(if (landscape) 3.dp else 6.dp)) {
-                        Text(state.name, color = MaterialTheme.colorScheme.primary, fontSize = if (landscape) 12.sp else 14.sp, lineHeight = if (landscape) 16.sp else 20.sp)
-                        val latest = state.messages.lastOrNull { it.role == "assistant" }
-                        val live = state.busy && !state.awaitReplyVoice && state.partialJa.isNotBlank()
+                        val pending = state.pendingVoiceReply
+                        val live = state.busy && state.outgoingVoicePrompt == null && state.partialJa.isNotBlank()
+                        val waitingPrompt = if (live || letterPopup) null else state.outgoingVoicePrompt ?: pending?.prompt
+                        Text(if (waitingPrompt.isNullOrBlank()) state.name else "你", color = MaterialTheme.colorScheme.primary,
+                            fontSize = if (landscape) 12.sp else 14.sp, lineHeight = if (landscape) 16.sp else 20.sp)
                         val intro = state.letter?.takeIf { letterPopup || it.day == state.letterIntro }
-                        val ja = if (live) state.partialJa else intro?.ja ?: latest?.text
-                            ?: if (state.busy || state.voiceBusy || state.voiceRetryId != null) "" else "配置API并导入角色设定后，就可以开始聊天。"
-                        val zh = if (live) state.partialZh else intro?.zh ?: latest?.translation.orEmpty()
-                        Text(ja, fontSize = if (landscape) 14.sp else 17.sp, lineHeight = if (landscape) 19.sp else 25.sp)
-                        if (zh.isNotBlank()) Text(zh, color = Color(0xFF897568), fontSize = if (landscape) 11.sp else 13.sp, lineHeight = if (landscape) 16.sp else 20.sp)
+                        if (waitingPrompt != null) {
+                            if (waitingPrompt.isNotBlank()) Text(waitingPrompt, fontSize = if (landscape) 14.sp else 17.sp,
+                                lineHeight = if (landscape) 19.sp else 25.sp, maxLines = if (landscape) 2 else 3,
+                                overflow = TextOverflow.Ellipsis)
+                            val undelivered = !state.busy && pending != null && pending.id == state.voiceRetryId
+                            Text(if (undelivered) "回复未送达" else "等待回复…", color = Color(0xFF897568),
+                                fontSize = if (landscape) 11.sp else 13.sp, lineHeight = if (landscape) 16.sp else 20.sp)
+                        } else {
+                            val ja = if (live) state.partialJa else intro?.ja ?: latestReply?.text
+                                ?: if (state.busy || state.voiceBusy) "" else "配置API并导入角色设定后，就可以开始聊天。"
+                            val zh = if (live) state.partialZh else intro?.zh ?: latestReply?.translation.orEmpty()
+                            Text(ja, fontSize = if (landscape) 14.sp else 17.sp, lineHeight = if (landscape) 19.sp else 25.sp)
+                            if (zh.isNotBlank()) Text(zh, color = Color(0xFF897568), fontSize = if (landscape) 11.sp else 13.sp, lineHeight = if (landscape) 16.sp else 20.sp)
+                        }
                     }
                 }
                 if (landscape) Column(Modifier.width(98.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
