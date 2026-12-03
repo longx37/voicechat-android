@@ -466,7 +466,6 @@ fun ChatSettingsScreen(model: ChatViewModel, onBack: () -> Unit, onVoice: () -> 
             TextButton(enabled = !state.busy, onClick = onBack) { Text("‹ 返回") }
             Text("设置", style = MaterialTheme.typography.headlineSmall)
         }
-        if (state.voiceProgress.isNotBlank()) Text(state.voiceProgress, style = MaterialTheme.typography.bodySmall)
         val pages = listOf("API", "角色", "语音", "显示", "数据")
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             pages.forEachIndexed { index, label -> FilterChip(selected = settingsPage == index, onClick = { settingsPage = index }, label = { Text(label) }) }
@@ -579,7 +578,7 @@ fun ChatSettingsScreen(model: ChatViewModel, onBack: () -> Unit, onVoice: () -> 
         if (state.hasRestorePoint) TextButton(enabled = !state.busy, onClick = { previousExporter.launch("voicechat-before-restore.zip") }) { Text("导出恢复前备份") }
             }
         }
-        Text(state.status, color = MaterialTheme.colorScheme.primary)
+        Text(state.voiceProgress.ifBlank { state.status }, color = MaterialTheme.colorScheme.primary)
         Spacer(Modifier.height(20.dp))
         }
         }
