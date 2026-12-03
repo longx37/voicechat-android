@@ -1,6 +1,6 @@
 # VoiceChat Android
 
-Kotlin、Jetpack Compose 与 ONNX Runtime 实现的安卓聊天和本地语音原型。当前开发版为0.7.16-preview，尚未完成跨设备兼容性验证。
+Kotlin、Jetpack Compose 与 ONNX Runtime 实现的安卓聊天和本地语音原型。当前开发版为0.7.17-preview，尚未完成跨设备兼容性验证。
 
 0.7.7 统一好感度评分格式。模型漏填评分时，一天内首次合格的交流可累积 1 点熟悉度。
 

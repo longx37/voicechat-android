@@ -144,6 +144,12 @@ class SpeechPerformanceProbeTest {
                                         measure("cpu4_return", "denoiser", inputs) { }
                                         if (selected != null) {
                                             measure("cpu4_noarena", "denoiser", inputs) { setCPUArenaAllocator(false) }
+                                            for (threads in listOf(5, 6, 8)) {
+                                                measure("cpu${threads}_noarena", "denoiser", inputs) {
+                                                    setCPUArenaAllocator(false); setIntraOpNumThreads(threads)
+                                                }
+                                            }
+                                            measure("cpu4_noarena_return", "denoiser", inputs) { setCPUArenaAllocator(false) }
                                             measure("cpu4_nopack", "denoiser", inputs) { addConfigEntry("session.disable_prepacking", "1") }
                                         }
                                     }

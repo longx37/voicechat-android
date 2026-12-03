@@ -16,7 +16,6 @@ import org.junit.runner.RunWith
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.Random
 
 /** Two fixed-seed utterances, before/after builds. Only this fixture's PCM stays on-device. */
 @RunWith(AndroidJUnit4::class)
@@ -34,20 +33,19 @@ class SpeechPipelinePerformanceTest {
         val directory = ModelPacks.voice(context)
         val signature = GenerationCheckpoint.hash(File(directory, "manifest.json").readText())
         val text = "こんにちは。今日はいい天気ですね。"
-        val shape = longArrayOf(1, 99, 32)
-        val count = 99 * 32
+        val steps = InstrumentationRegistry.getArguments().getString("steps")?.toInt() ?: 8
+        val samples = InstrumentationRegistry.getArguments().getString("samples")?.toInt() ?: 2
+        require(steps in listOf(8, 40) && samples in 1..2)
         if (mode == "baseline") { check(!root.exists()) { "Remove only the previous sample fixture before recording again" }; check(root.mkdirs()) }
         else require(File(root, "baseline-0.json").isFile) { "Record the baseline build first" }
         SpeechExecution.mutex.withLock { VoiceRuntime.clearLocked() }
         try {
-            repeat(2) { index ->
+            repeat(samples) { index ->
                 val work = File(root, "work-$index")
                 val checkpoint = GenerationCheckpoint(work)
-                checkpoint.open(text, 8, signature, listOf(text))
-                val random = Random(42)
-                checkpoint.saveStep(text, shape, 8, 0, 42, FloatArray(count) { random.nextGaussian().toFloat() })
-                val speech = VoiceEngine.synthesizePersistent(context, text, 8, {}, checkpoint, signature)
-                assertEquals(42L, speech.report.getLong("seed")); assertEquals(99, speech.report.getInt("frames"))
+                val speech = VoiceEngine.synthesizePersistent(context, text, steps, {}, checkpoint, signature, fixedSeed = 42)
+                assertEquals(42L, speech.report.getLong("seed"))
+                assertEquals(steps, speech.report.getInt("steps"))
                 val bytes = ByteBuffer.allocate(speech.samples.size * 4).order(ByteOrder.LITTLE_ENDIAN)
                 bytes.asFloatBuffer().put(speech.samples)
                 val report = speech.report.put("model_signature", signature).put("sample_index", index)
@@ -57,13 +55,14 @@ class SpeechPipelinePerformanceTest {
                 } else {
                     val previous = JSONObject(File(root, "baseline-$index.json").readText())
                     assertEquals(previous.getString("model_signature"), signature)
+                    assertEquals(previous.getInt("steps"), steps)
                     assertArrayEquals("Fixed-seed audio changed", sample.readBytes(), bytes.array())
                     report.put("baseline_total_ms", previous.getLong("total_ms"))
                         .put("baseline_observed_pss_mb", previous.getDouble("observed_peak_pss_mb"))
                         .put("identical_float_audio", true)
                 }
                 val summary = JSONObject()
-                for (key in listOf("total_ms", "frontend_load_and_run_ms", "diffusion_ms", "load_ms", "decoder_load_and_run_ms", "tokenizer_load_ms", "observed_peak_pss_mb", "baseline_total_ms", "baseline_observed_pss_mb", "identical_float_audio"))
+                for (key in listOf("total_ms", "frontend_load_and_run_ms", "diffusion_ms", "load_ms", "decoder_load_and_run_ms", "tokenizer_load_ms", "observed_peak_pss_mb", "baseline_total_ms", "baseline_observed_pss_mb", "identical_float_audio", "frames", "steps", "threads"))
                     if (report.has(key)) summary.put(key, report.get(key))
                 summary.put("mode", mode).put("sample_index", index).put("after_generation_pss_mb", Debug.getPss() / 1024.0)
                 instrumentation.sendStatus(2, Bundle().apply { putString("pipeline_performance", summary.toString()) })

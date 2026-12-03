@@ -14,6 +14,8 @@ import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.nio.LongBuffer
 import java.util.Random
@@ -23,6 +25,13 @@ import kotlin.math.max
 import kotlin.math.round
 
 object VoiceEngine {
+    private const val DEFAULT_CPU_THREADS = 4
+    private val denoiserThreads: Int by lazy {
+        // The denoiser was measured on Snapdragon 8 Gen 2 with eight available CPUs.
+        if (Build.VERSION.SDK_INT >= 31 && Build.SOC_MODEL.equals("SM8550", ignoreCase = true) &&
+            Runtime.getRuntime().availableProcessors() >= 8) 8 else DEFAULT_CPU_THREADS
+    }
+
     data class Speech(val samples: FloatArray, val sampleRate: Int, val report: JSONObject)
     internal fun durationFrames(predictedFrames: Double, minFrames: Int, maxFrames: Int): Int {
         require(predictedFrames.isFinite() && predictedFrames > 0) { "语音长度预测无效" }
@@ -115,11 +124,7 @@ object VoiceEngine {
             coroutineContext.ensureActive()
             val env = OrtEnvironment.getEnvironment()
             var observedPss = Debug.getPss()
-            val options = OrtSession.SessionOptions().apply {
-                setIntraOpNumThreads(4); setInterOpNumThreads(1)
-                setCPUArenaAllocator(false)
-                addConfigEntry("session.intra_op.allow_spinning", "0")
-            }
+            val options = cpuOptions(DEFAULT_CPU_THREADS)
             options.use {
                 val index = referenceIndex?.let {
                     OnnxTensor.createTensor(env, LongBuffer.wrap(longArrayOf(it.toLong())), longArrayOf(1))
@@ -153,33 +158,51 @@ object VoiceEngine {
                         checkpoint?.saveStep(text, shape, steps, firstStep, seed, x)
                         val scales = spec.getJSONArray("cfg_scales").let { a -> FloatArray(a.length()) { a.getDouble(it).toFloat() } }
                         require(scales.size == 2 && spec.getInt("cfg_batch") == 3)
-                        val kv = conditions.inputs + reference
+                        val cfgMinTime = spec.getDouble("cfg_min_t")
+                        val inputs = (conditions.inputs + reference).toMutableMap()
                         val loadStart = SystemClock.elapsedRealtime()
                         progress("正在加载语音生成模型…")
                         var loadMs: Long
                         var diffusionMs: Long
-                        VoiceRuntime.borrow(directory, "denoiser.onnx", options).use { denoiser ->
+                        val denoiser = if (denoiserThreads == DEFAULT_CPU_THREADS) {
+                            VoiceRuntime.borrow(directory, "denoiser.onnx", options)
+                        } else {
+                            cpuOptions(denoiserThreads).use { VoiceRuntime.borrow(directory, "denoiser.onnx", it) }
+                        }
+                        denoiser.use {
                             loadMs = SystemClock.elapsedRealtime() - loadStart
                             val diffusionStart = SystemClock.elapsedRealtime()
-                            for (step in firstStep until steps) {
-                                coroutineContext.ensureActive()
-                                progress("正在生成：${step + 1}/$steps")
-                                val t = EulerSampler.time(step, steps)
-                                val batch = if (t >= spec.getDouble("cfg_min_t")) 3 else 1
-                                val expanded = FloatArray(count * batch)
-                                repeat(batch) { x.copyInto(expanded, it * count) }
-                                val inputShape = shape.clone().apply { this[0] = batch.toLong() }
-                                OnnxTensor.createTensor(env, FloatBuffer.wrap(expanded), inputShape).use { latent ->
-                                    OnnxTensor.createTensor(env, FloatBuffer.wrap(FloatArray(batch) { t }), longArrayOf(batch.toLong())).use { time ->
-                                        denoiser.run(kv + mapOf("x_t" to latent, "t" to time)).use { result ->
-                                            val values = FloatArray(count * batch)
-                                            (result[0] as OnnxTensor).floatBuffer.get(values)
-                                            EulerSampler.advance(x, values, batch, scales, EulerSampler.time(step + 1, steps) - t)
+                            var step = firstStep
+                            while (step < steps) {
+                                val guided = EulerSampler.time(step, steps) >= cfgMinTime
+                                val batch = if (guided) 3 else 1
+                                val latentInput = directFloats(count * batch)
+                                val timeInput = directFloats(batch)
+                                val velocities = FloatArray(count * batch)
+                                val inputShape = longArrayOf(batch.toLong(), frames.toLong(), dimension.toLong())
+                                // The CPU reads these direct buffers in place for all steps of this batch size.
+                                OnnxTensor.createTensor(env, latentInput, inputShape).use { latent ->
+                                    OnnxTensor.createTensor(env, timeInput, longArrayOf(batch.toLong())).use { time ->
+                                        inputs["x_t"] = latent
+                                        inputs["t"] = time
+                                        while (step < steps) {
+                                            coroutineContext.ensureActive()
+                                            val t = EulerSampler.time(step, steps)
+                                            if ((t >= cfgMinTime) != guided) break
+                                            progress("正在生成：${step + 1}/$steps")
+                                            latentInput.clear()
+                                            repeat(batch) { latentInput.put(x); timeInput.put(it, t) }
+                                            latentInput.rewind()
+                                            denoiser.run(inputs).use { result ->
+                                                (result[0] as OnnxTensor).floatBuffer.get(velocities)
+                                                EulerSampler.advance(x, velocities, batch, scales, EulerSampler.time(step + 1, steps) - t)
+                                            }
+                                            step++
+                                            checkpoint?.saveStep(text, shape, steps, step, seed, x)
+                                            observedPss = max(observedPss, Debug.getPss())
                                         }
                                     }
                                 }
-                                checkpoint?.saveStep(text, shape, steps, step + 1, seed, x)
-                                observedPss = max(observedPss, Debug.getPss())
                             }
                             diffusionMs = SystemClock.elapsedRealtime() - diffusionStart
                         }
@@ -204,7 +227,7 @@ object VoiceEngine {
                             put("android", Build.VERSION.RELEASE); put("abi", Build.SUPPORTED_ABIS.first())
                             put("kind", "free_text_tts"); put("text", text); put("normalized_text", encoded.normalized)
                             put("scope", spec.getString("scope")); put("adapter_sha256", spec.getString("adapter_sha256"))
-                            put("steps", steps); put("resumed_from_step", firstStep); put("threads", 4); put("seed", seed); put("noise_generator", "java.util.Random.nextGaussian")
+                            put("steps", steps); put("resumed_from_step", firstStep); put("threads", denoiserThreads); put("seed", seed); put("noise_generator", "java.util.Random.nextGaussian")
                             put("text_tokens", encoded.ids.size); put("predicted_frames", prediction); put("frames", frames)
                             put("tokenizer_load_ms", tokenizerMs); put("model_cache_policy", "bounded_stages_no_cpu_arena")
                             put("cpu_arena_enabled", false)
@@ -221,4 +244,14 @@ object VoiceEngine {
                 } finally { index?.close() }
             }
         }
+
+    private fun directFloats(size: Int): FloatBuffer =
+        ByteBuffer.allocateDirect(size * Float.SIZE_BYTES).order(ByteOrder.nativeOrder()).asFloatBuffer()
+
+    private fun cpuOptions(threads: Int) = OrtSession.SessionOptions().apply {
+        setIntraOpNumThreads(threads)
+        setInterOpNumThreads(1)
+        setCPUArenaAllocator(false)
+        addConfigEntry("session.intra_op.allow_spinning", "0")
+    }
 }
