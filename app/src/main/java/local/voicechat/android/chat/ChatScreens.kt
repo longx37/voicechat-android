@@ -146,6 +146,11 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
     val keyboardOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val letterPopup = state.letter?.let { it.day == state.appearanceDay && !it.opened } == true &&
         uiVisible && !history && storyPanel.isEmpty() && !state.busy && !keyboardOpen
+    val pending = state.pendingVoiceReply
+    val live = state.busy && state.outgoingVoicePrompt == null && state.partialJa.isNotBlank()
+    val waitingPrompt = if (live || letterPopup) null else state.outgoingVoicePrompt ?: pending?.prompt
+    val chatStatus = if (waitingPrompt == null) state.status
+        else if (!state.busy && pending != null && pending.id == state.voiceRetryId) "回复未送达" else "等待回复…"
     val closePopup = { model.acknowledgeLetter() }
     LaunchedEffect(state.characterId, state.model) {
         while (true) {
@@ -213,9 +218,6 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
                 Surface(color = Color(0xFFFDF5E8).copy(alpha = 1 - state.dialogueTransparency / 100f), shape = MaterialTheme.shapes.large,
                     modifier = Modifier.weight(1f).then(if (landscape) Modifier.fillMaxHeight() else Modifier).testTag("dialogue-panel")) {
                     Column(Modifier.padding(if (landscape) 9.dp else 12.dp).heightIn(max = if (landscape) 105.dp else 220.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(if (landscape) 3.dp else 6.dp)) {
-                        val pending = state.pendingVoiceReply
-                        val live = state.busy && state.outgoingVoicePrompt == null && state.partialJa.isNotBlank()
-                        val waitingPrompt = if (live || letterPopup) null else state.outgoingVoicePrompt ?: pending?.prompt
                         Text(if (waitingPrompt.isNullOrBlank()) state.name else "你", color = MaterialTheme.colorScheme.primary,
                             fontSize = if (landscape) 12.sp else 14.sp, lineHeight = if (landscape) 16.sp else 20.sp)
                         val intro = state.letter?.takeIf { letterPopup || it.day == state.letterIntro }
@@ -223,9 +225,6 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
                             if (waitingPrompt.isNotBlank()) Text(waitingPrompt, fontSize = if (landscape) 14.sp else 17.sp,
                                 lineHeight = if (landscape) 19.sp else 25.sp, maxLines = if (landscape) 2 else 3,
                                 overflow = TextOverflow.Ellipsis)
-                            val undelivered = !state.busy && pending != null && pending.id == state.voiceRetryId
-                            Text(if (undelivered) "回复未送达" else "等待回复…", color = Color(0xFF897568),
-                                fontSize = if (landscape) 11.sp else 13.sp, lineHeight = if (landscape) 16.sp else 20.sp)
                         } else {
                             val ja = if (live) state.partialJa else intro?.ja ?: latestReply?.text
                                 ?: if (state.busy || state.voiceBusy) "" else "配置API并导入角色设定后，就可以开始聊天。"
@@ -274,7 +273,7 @@ fun GameChatScreen(model: ChatViewModel, onSettings: () -> Unit, onFullscreen: (
                 if (landscape) GameControl(if (canRetry) "↻" else "▷", if (canRetry) "重试回复" else "发送", !state.busy && (canRetry || state.draft.isNotBlank()), Modifier.width(98.dp).fillMaxHeight(), sendAction)
                 else GameIcon(if (canRetry) "↻" else "▷", if (canRetry) "重试回复" else "发送", !state.busy && (canRetry || state.draft.isNotBlank()), sendAction)
             }
-            if (state.status.isNotBlank()) Text(state.status, fontSize = if (landscape) 10.sp else 11.sp, lineHeight = if (landscape) 14.sp else 16.sp, color = Color(0xFF665348))
+            if (chatStatus.isNotBlank()) Text(chatStatus, fontSize = if (landscape) 10.sp else 11.sp, lineHeight = if (landscape) 14.sp else 16.sp, color = Color(0xFF665348))
             if (!state.busy && state.voiceRetryId != null) TextButton(onClick = model::retryVoiceReply) { Text("重试语音") }
         }
         }
@@ -467,6 +466,7 @@ fun ChatSettingsScreen(model: ChatViewModel, onBack: () -> Unit, onVoice: () -> 
             TextButton(enabled = !state.busy, onClick = onBack) { Text("‹ 返回") }
             Text("设置", style = MaterialTheme.typography.headlineSmall)
         }
+        if (state.voiceProgress.isNotBlank()) Text(state.voiceProgress, style = MaterialTheme.typography.bodySmall)
         val pages = listOf("API", "角色", "语音", "显示", "数据")
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             pages.forEachIndexed { index, label -> FilterChip(selected = settingsPage == index, onClick = { settingsPage = index }, label = { Text(label) }) }

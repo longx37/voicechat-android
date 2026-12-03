@@ -29,6 +29,7 @@ data class PendingVoiceReply(val id: Long, val prompt: String)
 
 data class ChatState(val name: String = "角色", val stage: String = "", val messages: List<ChatMessage> = emptyList(),
     val draft: String = "", val busy: Boolean = false, val voiceBusy: Boolean = false, val status: String = "",
+    val voiceProgress: String = "",
     val model: String = "未设置API", val models: List<String> = emptyList(), val loadingModels: Boolean = false,
     val autoSpeak: Boolean = true, val steps: Int = 40, val catalogProvider: ApiProvider? = null,
     val backgroundRevision: Long = 0, val dataRevision: Long = 0,
@@ -97,7 +98,8 @@ class ChatViewModel @JvmOverloads constructor(
             var previousReady = speechTasks.state.value.filter { it.status == VoiceJobStatus.READY }.map { it.id to it.output }.toSet()
             var previousActive = activeMessageIds(speechTasks.state.value)
             speechTasks.state.collect { jobs ->
-                val active = jobs.any { it.status == VoiceJobStatus.QUEUED || it.status == VoiceJobStatus.RUNNING }
+                val active = jobs.firstOrNull { it.status == VoiceJobStatus.RUNNING }
+                    ?: jobs.lastOrNull { it.status == VoiceJobStatus.QUEUED }
                 val activeMessages = activeMessageIds(jobs)
                 val readyJobs = jobs.filter { it.status == VoiceJobStatus.READY }
                 val ready = readyJobs.map { it.id to it.output }.toSet()
@@ -106,9 +108,10 @@ class ChatViewModel @JvmOverloads constructor(
                 if (ready != previousReady || activeMessages != previousActive) refresh()
                 previousReady = ready
                 previousActive = activeMessages
-                mutable.update { it.copy(voiceBusy = active, letterAudio = audioFor(it.letter, jobs), status = when {
+                mutable.update { it.copy(voiceBusy = active != null, voiceProgress = active?.progress.orEmpty(),
+                    letterAudio = audioFor(it.letter, jobs), status = when {
                     completed -> "语音已生成"
-                    active && !it.voiceBusy -> ""
+                    active != null && !it.voiceBusy -> ""
                     else -> it.status
                 }) }
             }

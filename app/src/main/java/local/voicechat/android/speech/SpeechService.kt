@@ -13,6 +13,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -51,8 +52,13 @@ class SpeechService : Service() {
         if (wakeLock?.isHeld != true) { wakeLock?.acquire(2 * 60 * 60 * 1000L) }
         scope.launch {
             try {
+                var lastUpdate = -750L
                 tasks.processQueue { job ->
-                    if (job.status == VoiceJobStatus.READY && !(application as VoiceChatApplication).isVisible) {
+                    val now = SystemClock.elapsedRealtime()
+                    if (job.status == VoiceJobStatus.RUNNING && now - lastUpdate >= 750L) {
+                        lastUpdate = now
+                        postNotification(NOTIFICATION, notification(job.progress))
+                    } else if (job.status == VoiceJobStatus.READY && !(application as VoiceChatApplication).isVisible) {
                         postNotification(COMPLETED, notification("语音已生成，点击返回应用播放", true))
                     }
                 }
